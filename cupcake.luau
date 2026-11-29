@@ -4328,6 +4328,15 @@ local function cupSetupSync()
                             local okCapture, captured = pcall(CaptureAvatarData, char)
                             remoteOriginals[uid] = {char = char, data = okCapture and captured or nil}
                         end
+                        -- The decoy only supports R15 rigs (it rejects R6 characters),
+                        -- so fall back to applying the fit directly onto the real R6
+                        -- character. LoadAvatarFromData already has the full remote R6
+                        -- path (body model, character meshes, welded accessories, face).
+                        local targetHum = char:FindFirstChildOfClass("Humanoid")
+                        if targetHum and targetHum.RigType == Enum.HumanoidRigType.R6
+                            and type(wanted) == "table" and wanted.rigType then
+                            pcall(LoadAvatarFromData, wanted, char, true)
+                        end
                     end
                 end
                 task.wait(0.05)
