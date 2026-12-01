@@ -142,6 +142,7 @@ local HttpService = game:GetService("HttpService")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local InsertService = game:GetService("InsertService")
+local ContentProvider = game:GetService("ContentProvider")
 local TweenService = game:GetService("TweenService")
 local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
@@ -1637,7 +1638,7 @@ local function cupR6ApplyBodyFromDescription(character, humanoid, data)
     return applied, convertedAccessories
 end
 
-local function buildPreviewRig(data, forceR15)
+local function buildPreviewRig(data, forceR15, deferFreeze)
     local sourceIsR6 = tostring(data.rigType or ""):find("R6") ~= nil
     if sourceIsR6 and data.description then
         data.description.accessories = {}
@@ -1736,24 +1737,30 @@ local function buildPreviewRig(data, forceR15)
         cupApplyFace(previewHead, data, true)
     end
 
-    for _, obj in pairs(model:GetChildren()) do
-        if obj:IsA("Shirt") or obj:IsA("Pants") or obj:IsA("ShirtGraphic") then obj:Destroy() end
-    end
     if data.clothing then
-        if data.clothing.shirt then
-            local s = Instance.new("Shirt")
+        if data.clothing.shirt and data.clothing.shirt ~= "" then
+            local s = model:FindFirstChildOfClass("Shirt")
+            if not s then
+                s = Instance.new("Shirt")
+                s.Parent = model
+            end
             s.ShirtTemplate = data.clothing.shirt
-            s.Parent = model
         end
-        if data.clothing.pants then
-            local p = Instance.new("Pants")
+        if data.clothing.pants and data.clothing.pants ~= "" then
+            local p = model:FindFirstChildOfClass("Pants")
+            if not p then
+                p = Instance.new("Pants")
+                p.Parent = model
+            end
             p.PantsTemplate = data.clothing.pants
-            p.Parent = model
         end
-        if data.clothing.tshirt then
-            local t = Instance.new("ShirtGraphic")
+        if data.clothing.tshirt and data.clothing.tshirt ~= "" then
+            local t = model:FindFirstChildOfClass("ShirtGraphic")
+            if not t then
+                t = Instance.new("ShirtGraphic")
+                t.Parent = model
+            end
             t.Graphic = data.clothing.tshirt
-            t.Parent = model
         end
     end
 
@@ -1821,7 +1828,9 @@ local function buildPreviewRig(data, forceR15)
         end
     end
 
-    freezeModelForViewport(model)
+    if not deferFreeze then
+        freezeModelForViewport(model)
+    end
     return model
 end
 
@@ -1888,6 +1897,424 @@ local function getPreviewColors(data)
     end
     previewColorCache[data] = colors
     return colors
+end
+
+local FIT_PREVIEW_BODY_PARTS = {
+    Head = true,
+    Torso = true,
+    ["Left Arm"] = true,
+    ["Right Arm"] = true,
+    ["Left Leg"] = true,
+    ["Right Leg"] = true,
+    UpperTorso = true,
+    LowerTorso = true,
+    LeftUpperArm = true,
+    LeftLowerArm = true,
+    LeftHand = true,
+    RightUpperArm = true,
+    RightLowerArm = true,
+    RightHand = true,
+    LeftUpperLeg = true,
+    LeftLowerLeg = true,
+    LeftFoot = true,
+    RightUpperLeg = true,
+    RightLowerLeg = true,
+    RightFoot = true,
+}
+
+local fitPreviewTemplates = setmetatable({}, {__mode = "k"})
+local fitViewportData = setmetatable({}, {__mode = "k"})
+local fitPreviewQueue = {}
+local fitPreviewWorker = nil
+
+local function buildFitPreviewTemplate(data)
+    local cached = fitPreviewTemplates[data]
+    if cached ~= nil then
+        return cached or nil
+    end
+
+    local previewData = data
+    if type(data.description) == "table" then
+        previewData = {}
+        for key, value in pairs(data) do previewData[key] = value end
+        local desc = {}
+        for key, value in pairs(data.description) do desc[key] = value end
+        previewData.description = desc
+    end
+
+    local ok, model = pcall(buildPreviewRig, previewData, true, true)
+    if (not ok or not model) and type(previewData.description) == "table"
+        and type(previewData.description.accessories) == "table" then
+
+        local retryData = {}
+        for key, value in pairs(previewData) do retryData[key] = value end
+        local retryDesc = {}
+        for key, value in pairs(previewData.description) do retryDesc[key] = value end
+        retryDesc.accessories = {}
+        retryData.description = retryDesc
+        ok, model = pcall(buildPreviewRig, retryData, true, true)
+    end
+    if not ok or not model then
+        return nil
+    end
+    model.Archivable = true
+    for _, d in ipairs(model:GetDescendants()) do
+        pcall(function() d.Archivable = true end)
+    end
+
+    local humanoid = model:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        pcall(function() humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end)
+        pcall(function() humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff end)
+        pcall(function() humanoid.EvaluateStateMachine = false end)
+        pcall(function() humanoid.AutoRotate = false end)
+    end
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("Animator") or d:IsA("BaseScript") then
+            pcall(function() d:Destroy() end)
+        end
+    end
+
+    local white = Color3.fromRGB(232, 234, 238)
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") and FIT_PREVIEW_BODY_PARTS[d.Name] then
+            local inAccessory = d:FindFirstAncestorOfClass("Accessory")
+            if not inAccessory then
+                pcall(function()
+                    d.Color = white
+                    d.Material = Enum.Material.SmoothPlastic
+
+                    d.Transparency = 0
+                    d.LocalTransparencyModifier = 0
+                    if d:IsA("MeshPart") then
+                        d.TextureID = ""
+                    end
+                    for _, child in ipairs(d:GetChildren()) do
+                        if child:IsA("SurfaceAppearance") then child:Destroy() end
+                    end
+                end)
+            end
+        end
+    end
+
+    local bodyColors = model:FindFirstChildOfClass("BodyColors")
+    if bodyColors then
+        for _, prop in ipairs({
+            "HeadColor3", "TorsoColor3", "LeftArmColor3", "RightArmColor3",
+            "LeftLegColor3", "RightLegColor3",
+        }) do
+            pcall(function() bodyColors[prop] = white end)
+        end
+    end
+
+    local previewHead = model:FindFirstChild("Head")
+    if previewHead then
+        local hasFace = false
+        for _, child in ipairs(previewHead:GetChildren()) do
+            if (child:IsA("Decal") or child:IsA("Texture")) and child.Transparency < 1 then
+                hasFace = true
+                break
+            end
+        end
+        if not hasFace then
+            local face = Instance.new("Decal")
+            face.Name = "face"
+            face.Texture = "rbxasset://textures/face.png"
+            face.Face = Enum.NormalId.Front
+            face.Parent = previewHead
+        end
+    end
+
+    model.Name = "CupcakeFitPreview"
+
+    task.spawn(function()
+        pcall(function() ContentProvider:PreloadAsync({model}) end)
+    end)
+
+    fitPreviewTemplates[data] = model
+    return model
+end
+
+local function getPreviewModelBounds(model)
+    local min = Vector3.new(math.huge, math.huge, math.huge)
+    local max = Vector3.new(-math.huge, -math.huge, -math.huge)
+    local foundBody = false
+
+    local function includePart(part)
+        local cf = part.CFrame
+        local size = part.Size
+        local hx, hy, hz = size.X * 0.5, size.Y * 0.5, size.Z * 0.5
+        for i = 1, 8 do
+            local corner = Vector3.new(
+                (i % 2 == 1) and -hx or hx,
+                (math.floor(i / 2) % 2 == 1) and -hy or hy,
+                (i > 4) and -hz or hz
+            )
+            local point = cf:PointToWorldSpace(corner)
+            min = Vector3.new(math.min(min.X, point.X), math.min(min.Y, point.Y), math.min(min.Z, point.Z))
+            max = Vector3.new(math.max(max.X, point.X), math.max(max.Y, point.Y), math.max(max.Z, point.Z))
+        end
+    end
+
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") and d.Transparency < 1
+            and FIT_PREVIEW_BODY_PARTS[d.Name]
+            and not d:FindFirstAncestorOfClass("Accessory") then
+            includePart(d)
+            foundBody = true
+        end
+    end
+
+    if not foundBody then
+        for _, d in ipairs(model:GetDescendants()) do
+            if d:IsA("BasePart") and d.Transparency < 1 then
+                includePart(d)
+                foundBody = true
+            end
+        end
+        if not foundBody then return nil end
+        return min, max
+    end
+
+    local bodySize = max - min
+    local limitMin = min - bodySize * 0.4
+    local limitMax = max + bodySize * 0.4
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") and d.Transparency < 1
+            and d:FindFirstAncestorOfClass("Accessory") then
+            local pos = d.Position
+            if pos.X >= limitMin.X and pos.X <= limitMax.X
+                and pos.Y >= limitMin.Y and pos.Y <= limitMax.Y
+                and pos.Z >= limitMin.Z and pos.Z <= limitMax.Z then
+                includePart(d)
+            end
+        end
+    end
+
+    local pad = (max - min) * 0.06
+    return min - pad, max + pad
+end
+
+local function refreshFitViewport(viewport)
+    if not viewport or not viewport.Parent then return end
+    viewport.ImageTransparency = 0.02
+    task.spawn(function()
+        task.wait()
+        if not viewport.Parent then return end
+        viewport.ImageTransparency = 0
+        task.wait(0.1)
+        if not viewport.Parent then return end
+        viewport.ImageTransparency = 0.01
+        task.wait()
+        if viewport.Parent then viewport.ImageTransparency = 0 end
+    end)
+end
+
+local function assemblePreviewRig(model)
+    local root = model:FindFirstChild("HumanoidRootPart")
+    if not root or not root:IsA("BasePart") then return end
+
+    local byPart0, byPart1 = {}, {}
+    for _, d in ipairs(model:GetDescendants()) do
+        if (d:IsA("Motor6D") or d:IsA("AnimationConstraint")) and d.Part0 and d.Part1 then
+            byPart0[d.Part0] = byPart0[d.Part0] or {}
+            table.insert(byPart0[d.Part0], d)
+            byPart1[d.Part1] = byPart1[d.Part1] or {}
+            table.insert(byPart1[d.Part1], d)
+        end
+    end
+
+    local seen = {[root] = true}
+    local queue = {root}
+    local index = 1
+    while index <= #queue do
+        local part = queue[index]
+        index = index + 1
+        for _, joint in ipairs(byPart0[part] or {}) do
+            local child = joint.Part1
+            if child and not seen[child] then
+                seen[child] = true
+                pcall(function()
+                    child.CFrame = part.CFrame * joint.C0 * joint.C1:Inverse()
+                end)
+                table.insert(queue, child)
+            end
+        end
+        for _, joint in ipairs(byPart1[part] or {}) do
+            local child = joint.Part0
+            if child and not seen[child] then
+                seen[child] = true
+                pcall(function()
+                    child.CFrame = part.CFrame * joint.C1 * joint.C0:Inverse()
+                end)
+                table.insert(queue, child)
+            end
+        end
+    end
+end
+
+local function snapPreviewAccessories(model)
+    for _, acc in ipairs(model:GetDescendants()) do
+        if acc:IsA("Accessory") then
+            local handle = acc:FindFirstChild("Handle")
+            if handle and handle:IsA("BasePart") then
+                local joint = handle:FindFirstChildWhichIsA("Weld")
+                    or handle:FindFirstChildWhichIsA("Motor6D")
+                if joint and joint.Part0 and joint.Part1 then
+                    pcall(function()
+                        if joint.Part1 == handle then
+                            handle.CFrame = joint.Part0.CFrame * joint.C0 * joint.C1:Inverse()
+                        else
+                            handle.CFrame = joint.Part1.CFrame * joint.C1 * joint.C0:Inverse()
+                        end
+                    end)
+                end
+            end
+        end
+    end
+end
+
+local function renderFitPreview(viewport, data)
+    if not viewport or not viewport.Parent then return end
+    viewport:SetAttribute("CupcakePreviewPending", false)
+
+    local template = buildFitPreviewTemplate(data)
+    if not template or not viewport.Parent then
+        return
+    end
+
+    for _, child in ipairs(viewport:GetChildren()) do
+        if child:IsA("WorldModel") or child:IsA("Camera") or child:IsA("Model") then
+            pcall(function() child:Destroy() end)
+        end
+    end
+
+    local model = template:Clone()
+    if not model then
+        return
+    end
+
+    local camera = Instance.new("Camera")
+    camera.Name = "PreviewCamera"
+    camera.CameraType = Enum.CameraType.Scriptable
+    camera.FieldOfView = 30
+    camera.CFrame = CFrame.lookAt(Vector3.new(0, 0, -12), Vector3.new(0, 0, 0))
+    camera.Parent = viewport
+
+    local world = Instance.new("WorldModel")
+    world.Name = "PreviewWorld"
+    world.Parent = viewport
+    viewport.CurrentCamera = camera
+    model.Parent = world
+
+    task.wait()
+    task.wait()
+    task.wait()
+    if not viewport.Parent or model.Parent ~= world then
+        pcall(function() model:Destroy() end)
+        return
+    end
+
+    for _, acc in ipairs(model:GetDescendants()) do
+        if acc:IsA("Accessory") and not isLayeredClothing(acc) then
+            local handle = acc:FindFirstChild("Handle")
+            local joint = handle and (handle:FindFirstChildWhichIsA("Weld") or handle:FindFirstChildWhichIsA("Motor6D"))
+            if handle and (not joint or not joint.Part0 or not joint.Part1) then
+                pcall(weldAccessory, model, acc)
+            end
+        end
+    end
+
+    assemblePreviewRig(model)
+    snapPreviewAccessories(model)
+
+    local min, max = getPreviewModelBounds(model)
+    if not min then
+        pcall(function() model:Destroy() end)
+        return
+    end
+
+    local center = (min + max) * 0.5
+    local size = max - min
+    local radius = math.max(size.X, size.Y, size.Z) * 0.5
+    if radius <= 0 then radius = 1 end
+
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") then
+            pcall(function()
+                d.Anchored = true
+                d.CanCollide = false
+                d.CanTouch = false
+            end)
+        end
+    end
+
+    local offset = CFrame.Angles(0, math.rad(-45), 0) * CFrame.new(-center)
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") then
+            pcall(function()
+                d.CFrame = offset * d.CFrame
+            end)
+        end
+    end
+
+    local distance = (radius / math.tan(math.rad(camera.FieldOfView) * 0.5)) * 1.08
+    camera.CFrame = CFrame.lookAt(
+        Vector3.new(0, size.Y * 0.06, -distance),
+        Vector3.new(0, size.Y * 0.02, 0)
+    )
+
+    refreshFitViewport(viewport)
+
+    local baseCamera = camera.CFrame
+    task.spawn(function()
+        for i = 1, 8 do
+            if not viewport.Parent or camera.Parent ~= viewport then return end
+            camera.CFrame = baseCamera * CFrame.Angles(0, math.rad(0.08) * i, 0)
+            task.wait()
+        end
+        if viewport.Parent and camera.Parent == viewport then
+            camera.CFrame = baseCamera
+            refreshFitViewport(viewport)
+        end
+    end)
+end
+
+local function queueFitPreview(viewport, data)
+    if not viewport or not data then return end
+    fitViewportData[viewport] = data
+    if viewport:GetAttribute("CupcakePreviewPending") then return end
+    viewport:SetAttribute("CupcakePreviewPending", true)
+    table.insert(fitPreviewQueue, {viewport = viewport, data = data})
+    if fitPreviewWorker then return end
+
+    fitPreviewWorker = task.spawn(function()
+        while #fitPreviewQueue > 0 do
+            local job = table.remove(fitPreviewQueue, 1)
+            if job and job.viewport and job.viewport.Parent then
+                local ok = pcall(renderFitPreview, job.viewport, job.data)
+                if not ok then
+                    job.viewport:SetAttribute("CupcakePreviewPending", false)
+                end
+            end
+            task.wait()
+        end
+        fitPreviewWorker = nil
+    end)
+end
+
+local function pokeFitPreviews(container)
+    if not container then return end
+    for _, obj in ipairs(container:GetDescendants()) do
+        if obj:IsA("ViewportFrame") then
+            local data = fitViewportData[obj]
+            if data then
+                queueFitPreview(obj, data)
+            else
+                refreshFitViewport(obj)
+            end
+        end
+    end
 end
 
 local function loadAccessoryById(assetId)
@@ -2330,22 +2757,6 @@ local function applyFollower(char, humanoid, data)
         end
     end
 
-    local wrapTargetCount, wrapCageCount, wrapLayerCount = 0, 0, 0
-    for _, d in ipairs(model:GetDescendants()) do
-        if d:IsA("WrapTarget") then
-            wrapTargetCount = wrapTargetCount + 1
-            local cage = nil
-            pcall(function() cage = d.CageMeshId end)
-            if cage and cage ~= "" then wrapCageCount = wrapCageCount + 1 end
-        elseif d:IsA("WrapLayer") then
-            wrapLayerCount = wrapLayerCount + 1
-        end
-    end
-    print(string.format(
-        "[Cupcake] R15 clothing: %d wrap targets (%d with cages), %d wrap layers",
-        wrapTargetCount, wrapCageCount, wrapLayerCount
-    ))
-
     if cloneHum then
         pcall(function() cloneHum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end)
         pcall(function() cloneHum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff end)
@@ -2442,11 +2853,6 @@ local function applyFollower(char, humanoid, data)
         realDrop = humanoid.HipHeight + realRoot.Size.Y / 2
     end
     local dropOffset = cloneDrop - realDrop
-    print(string.format(
-        "[Cupcake] R15 height: hip=%.3f realDrop=%.3f decoyDrop=%.3f offset=%.3f realFootY=%.3f",
-        humanoid.HipHeight, realDrop, cloneDrop, dropOffset,
-        realRoot.Position.Y - realDrop
-    ))
 
     local realJoints = {}
     for _, d in ipairs(char:GetDescendants()) do
@@ -2520,7 +2926,6 @@ local function applyFollower(char, humanoid, data)
     if #links == 0 then
         pcall(function() model:Destroy() end)
         applyingFollower = false
-        warn("[Cupcake] R15 decoy aborted: no animation joints matched this game's rig")
         return false
     end
 
@@ -2892,10 +3297,7 @@ local function applyFollower(char, humanoid, data)
     end)
     r15UsingFollower = true
     applyingFollower = false
-    local realKind = links[1] and links[1].real.ClassName or "none"
-    local decoyKind = links[1] and links[1].jointClass or "none"
-    local poseMode = (state.savedAnims and state.decoyAnimator) and "local animations" or "FK pose"
-    print("[Cupcake] R15 decoy ready (" .. tostring(#links) .. " joint links, " .. realKind .. " -> " .. decoyKind .. ", " .. poseMode .. ")")
+
     return true
 end
 
@@ -2995,7 +3397,6 @@ local function LoadAvatarFromData(data, targetChar, remote)
 
     local isR6 = (humanoid.RigType == Enum.HumanoidRigType.R6)
     local sameRig = sourceIsR6 == isR6
-    local r6BodyNote = ""
 
     if not remote then
         if follower then clearFollower() end
@@ -3009,7 +3410,7 @@ local function LoadAvatarFromData(data, targetChar, remote)
         end
 
         if called and result == false and applyingFollower then return end
-        warn("[Cupcake] R15 decoy failed: " .. tostring(result))
+
         if follower then pcall(clearFollower) end
         applyingFollower = false
         r15UsingFollower = false
@@ -3116,10 +3517,7 @@ local function LoadAvatarFromData(data, targetChar, remote)
     local convertedR6Slots = {}
     if isR6 and data.description then
         pcall(function()
-            local applied, accs = cupR6ApplyBodyFromDescription(char, humanoid, data)
-            if applied then
-                r6BodyNote = "bodymodel"
-            end
+            local _, accs = cupR6ApplyBodyFromDescription(char, humanoid, data)
             if not sourceIsR6 and accs then
                 convertedR6Accessories = accs
             end
@@ -3199,9 +3597,6 @@ local function LoadAvatarFromData(data, targetChar, remote)
 
     if isR6 and sameRig then
         cupR6ApplyCharacterMeshes(char, data.characterMeshes)
-        if type(data.characterMeshes) == "table" and next(data.characterMeshes) ~= nil then
-            r6BodyNote = r6BodyNote .. (r6BodyNote ~= "" and "+" or "") .. "savedMeshes(" .. #data.characterMeshes .. ")"
-        end
     end
 
     local appliedHead = char:FindFirstChild("Head")
@@ -4110,7 +4505,6 @@ local function makeRemoteCloneManager()
             end
         end)
 
-        print("[Cupcake] remote R15 clone ready for " .. plr.Name .. " (" .. tostring(#links) .. " links)")
         return true
     end
 
@@ -4328,10 +4722,7 @@ local function cupSetupSync()
                             local okCapture, captured = pcall(CaptureAvatarData, char)
                             remoteOriginals[uid] = {char = char, data = okCapture and captured or nil}
                         end
-                        -- The decoy only supports R15 rigs (it rejects R6 characters),
-                        -- so fall back to applying the fit directly onto the real R6
-                        -- character. LoadAvatarFromData already has the full remote R6
-                        -- path (body model, character meshes, welded accessories, face).
+
                         local targetHum = char:FindFirstChildOfClass("Humanoid")
                         if targetHum and targetHum.RigType == Enum.HumanoidRigType.R6
                             and type(wanted) == "table" and wanted.rigType then
@@ -5160,6 +5551,7 @@ end
 
 local cupSync = cupSetupSync()
 
+local function CupcakePart2()
 local function corner(radius, parent)
     local c = Instance.new("UICorner")
     c.CornerRadius = UDim.new(0, radius)
@@ -5694,6 +6086,9 @@ local function toggleGui()
     else
         isGuiOpen = true
         mf.Visible = true
+        task.delay(0.05, function()
+            if isGuiOpen then pokeFitPreviews(currentGui) end
+        end)
         if fade then
             tween(fade, {GroupTransparency = 0}, 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
         end
@@ -5912,7 +6307,7 @@ local function makeGui()
     })
     backdropGrad.Parent = backdrop
 
-    local mf = Instance.new("CanvasGroup")
+    local mf = Instance.new("Frame")
     mf.Name = "MainWindow"
     mf.AnchorPoint = Vector2.new(0.5, 0.5)
     mf.Size = UDim2.new(0, 520, 0, 400)
@@ -5921,7 +6316,6 @@ local function makeGui()
     mf.BackgroundTransparency = 0
     mf.BorderSizePixel = 0
     mf.ZIndex = 2
-    mf.GroupTransparency = 0
     mf.Parent = sg
     corner(16, mf)
     stroke(M3.GlassLine, 1, mf, 0.88)
@@ -6603,6 +6997,11 @@ local function makeGui()
         local incoming = showAvatars and avatarsPage or settingsPage
         avatarsPage.Visible = showAvatars
         settingsPage.Visible = not showAvatars
+        if showAvatars then
+            task.delay(0.03, function()
+                if avatarsPage.Visible then pokeFitPreviews(avatarsPage) end
+            end)
+        end
         incoming.Position = UDim2.new(0, 0, 0, 0)
         if not instant then
             incoming.Position = UDim2.new(0, showAvatars and -10 or 10, 0, 0)
@@ -7507,27 +7906,44 @@ local function makeGui()
 
         local chip = Instance.new("Frame")
         chip.Name = "Chip"
-        chip.Size = UDim2.new(0, 28, 0, 28)
-        chip.Position = UDim2.new(0, 12, 0.5, -14)
-        chip.BackgroundColor3 = M3.SurfaceHighest
+        chip.Size = UDim2.new(0, 44, 0, 44)
+        chip.Position = UDim2.new(0, 12, 0.5, -22)
+        chip.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        chip.BackgroundTransparency = 0
         chip.BorderSizePixel = 0
         chip.ZIndex = 3
         chip.ClipsDescendants = true
         chip.Parent = card
-        corner(8, chip)
+        corner(10, chip)
         stroke(M3.GlassLine, 1, chip, 0.9)
 
-        local okChip, chipColors = pcall(function()
-            return getPreviewColors(data)
-        end)
-        if okChip and chipColors then
-            paintChip(chip, chipColors)
-        end
+        local previewShadow = Instance.new("Frame")
+        previewShadow.Name = "PreviewShadow"
+        previewShadow.AnchorPoint = Vector2.new(0.5, 0.5)
+        previewShadow.Size = UDim2.new(0, 28, 0, 7)
+        previewShadow.Position = UDim2.new(0.5, 0, 1, -6)
+        previewShadow.BackgroundColor3 = Color3.fromRGB(118, 124, 134)
+        previewShadow.BackgroundTransparency = 0.8
+        previewShadow.BorderSizePixel = 0
+        previewShadow.ZIndex = 4
+        previewShadow.Parent = chip
+        corner(4, previewShadow)
+
+        local previewViewport = Instance.new("ViewportFrame")
+        previewViewport.Name = "NpcPreview"
+        previewViewport.Size = UDim2.new(1, 0, 1, 0)
+        previewViewport.BackgroundTransparency = 1
+        previewViewport.Ambient = Color3.fromRGB(116, 120, 128)
+        previewViewport.LightColor = Color3.fromRGB(255, 255, 255)
+        previewViewport.LightDirection = Vector3.new(-0.4, -1, 0.6)
+        previewViewport.ZIndex = 6
+        previewViewport.Parent = chip
+        queueFitPreview(previewViewport, data)
 
         local nameLabel = Instance.new("TextLabel")
         nameLabel.Name = "Name"
-        nameLabel.Size = UDim2.new(1, -108, 0, 22)
-        nameLabel.Position = UDim2.new(0, 52, 0, 8)
+        nameLabel.Size = UDim2.new(1, -120, 0, 22)
+        nameLabel.Position = UDim2.new(0, 64, 0, 7)
         nameLabel.BackgroundTransparency = 1
         nameLabel.Text = name
         nameLabel.TextColor3 = M3.OnSurface
@@ -7541,8 +7957,8 @@ local function makeGui()
 
         local wearHint = Instance.new("TextLabel")
         wearHint.Name = "WearHint"
-        wearHint.Size = UDim2.new(1, -108, 0, 16)
-        wearHint.Position = UDim2.new(0, 52, 0, 32)
+        wearHint.Size = UDim2.new(1, -120, 0, 16)
+        wearHint.Position = UDim2.new(0, 64, 0, 29)
         wearHint.BackgroundTransparency = 1
         wearHint.Text = "Tap to wear"
         wearHint.TextColor3 = M3.OnSurfaceFaint
@@ -8756,3 +9172,6 @@ do
         end
     end)
 end
+end
+
+CupcakePart2()
