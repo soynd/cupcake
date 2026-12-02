@@ -180,6 +180,7 @@ local settings = {
     autoloadR6 = "",
     uiScale = 1,
     snow = true,
+    showHitbox = false,
     circleBtnPos = {X = 1, Y = 1, OffsetX = -54, OffsetY = -54},
     device = UserInputService.TouchEnabled and "Mobile" or "PC",
 }
@@ -449,6 +450,9 @@ local function loadSettings()
         end
         if type(data.snow) == "boolean" then
             settings.snow = data.snow
+        end
+        if type(data.showHitbox) == "boolean" then
+            settings.showHitbox = data.showHitbox
         end
         if data.circleBtnPos then
             settings.circleBtnPos = data.circleBtnPos
@@ -1518,13 +1522,18 @@ local function cupR6ApplyCharacterMeshes(character, meshList)
     end
 end
 
-local function cupCreateModelFromDescription(desc, timeout)
+local function cupCreateModelFromDescription(desc, timeout, rigType)
     local model = nil
     local done = false
     task.spawn(function()
         local ok, m = pcall(function()
-            return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R6)
+            return Players:CreateHumanoidModelFromDescription(desc, rigType or Enum.HumanoidRigType.R6)
         end)
+        if (not ok or not m) and Players.CreateHumanoidModelFromDescriptionAsync then
+            ok, m = pcall(function()
+                return Players.CreateHumanoidModelFromDescriptionAsync(Players, desc, rigType or Enum.HumanoidRigType.R6)
+            end)
+        end
         if ok and m then
             model = m
         end
@@ -1975,13 +1984,11 @@ local function buildFitPreviewTemplate(data)
         end
     end
 
-    local white = Color3.fromRGB(232, 234, 238)
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("BasePart") and FIT_PREVIEW_BODY_PARTS[d.Name] then
             local inAccessory = d:FindFirstAncestorOfClass("Accessory")
             if not inAccessory then
                 pcall(function()
-                    d.Color = white
                     d.Material = Enum.Material.SmoothPlastic
 
                     d.Transparency = 0
@@ -1999,11 +2006,11 @@ local function buildFitPreviewTemplate(data)
 
     local bodyColors = model:FindFirstChildOfClass("BodyColors")
     if bodyColors then
-        for _, prop in ipairs({
-            "HeadColor3", "TorsoColor3", "LeftArmColor3", "RightArmColor3",
-            "LeftLegColor3", "RightLegColor3",
-        }) do
-            pcall(function() bodyColors[prop] = white end)
+        for colorKey in pairs(BODY_COLOR_GROUPS) do
+            local color = resolveBodyColor(data, colorKey)
+            if color then
+                pcall(function() bodyColors[colorKey .. "3"] = color end)
+            end
         end
     end
 
@@ -2552,9 +2559,112 @@ local function CaptureAvatarData(targetChar)
     return data
 end
 
+local function cupCaptureAvatarForUserId(userId, timeout)
+    local id = tonumber(userId)
+    if not id or id <= 0 then return nil end
+
+    local data, model, desc
+    local done = false
+    task.spawn(function()
+        local ok, fetched = pcall(function()
+            return Players:GetHumanoidDescriptionFromUserId(id)
+        end)
+        if (not ok or not fetched) and Players.GetHumanoidDescriptionFromUserIdAsync then
+            ok, fetched = pcall(function()
+                return Players.GetHumanoidDescriptionFromUserIdAsync(Players, id)
+            end)
+        end
+        if ok and fetched then
+            desc = fetched
+            local rigType = Enum.HumanoidRigType.R15
+            pcall(function()
+                local info = Players:GetCharacterAppearanceInfoAsync(id)
+                if info and tostring(info.playerAvatarType) == "R6" then
+                    rigType = Enum.HumanoidRigType.R6
+                end
+            end)
+            model = cupCreateModelFromDescription(desc, timeout, rigType)
+            if model then
+                task.wait()
+                task.wait()
+                local captureOk, captured = pcall(CaptureAvatarData, model)
+                if captureOk then data = captured end
+            end
+        end
+        done = true
+    end)
+
+    local deadline = os.clock() + (timeout or 12)
+    while not done and os.clock() < deadline do
+        task.wait()
+    end
+    if not done then
+        task.spawn(function()
+            while not done do task.wait(0.25) end
+            if model then pcall(function() model:Destroy() end) end
+            if desc then pcall(function() desc:Destroy() end) end
+        end)
+        return nil
+    end
+    if model then pcall(function() model:Destroy() end) end
+    if desc then pcall(function() desc:Destroy() end) end
+    return data
+end
+
 local follower = nil
 local applyingFollower = false
 local r15UsingFollower = false
+
+function CupStore.applyHitboxGhost()
+    local f = follower
+    local ghost = f ~= nil and settings.showHitbox
+    local shown = ghost and not f.firstPersonHidden
+    if not ghost and f and f.highlight then
+        pcall(function() f.highlight:Destroy() end)
+        f.highlight = nil
+    end
+    for part in pairs(hiddenPartOriginals) do
+        if part.Parent then
+            local t = shown and math.max(hiddenPartOriginals[part] or 0, 0.82) or 1
+            local m = shown and 0 or 1
+            pcall(function()
+                part.Transparency = t
+                part.LocalTransparencyModifier = m
+            end)
+        else
+            hiddenPartOriginals[part] = nil
+        end
+    end
+    for decal in pairs(hiddenDecalOriginals) do
+        if decal.Parent then
+            pcall(function() decal.Transparency = 1 end)
+        else
+            hiddenDecalOriginals[decal] = nil
+        end
+    end
+    if shown then
+        if not (f.highlight and f.highlight.Parent) then
+            if f.highlight then pcall(function() f.highlight:Destroy() end) end
+            f.highlight = nil
+            if f.char and f.char.Parent then
+                local h = Instance.new("Highlight")
+                h.Name = "CupcakeHitboxGhost"
+                pcall(function()
+                    h.FillColor = Color3.fromRGB(154, 225, 255)
+                    h.FillTransparency = 0.62
+                    h.OutlineColor = Color3.fromRGB(214, 246, 255)
+                    h.OutlineTransparency = 0.18
+                    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                end)
+                h.Parent = f.char
+                f.highlight = h
+            end
+        end
+        if f.highlight then pcall(function() f.highlight.Enabled = true end) end
+    elseif f and f.highlight then
+        pcall(function() f.highlight.Enabled = false end)
+    end
+end
 
 local R15_BODY_PARTS = {
     Head = true, UpperTorso = true, LowerTorso = true,
@@ -2592,9 +2702,10 @@ local function hideInstance(d)
     if d:FindFirstAncestorOfClass("Tool") then return end
     if d:IsA("BasePart") then
         stashTransparency(d, hiddenPartOriginals, ORIG_PART_ATTR)
+        local ghost = settings.showHitbox and follower ~= nil and not follower.firstPersonHidden
         pcall(function()
-            d.Transparency = 1
-            d.LocalTransparencyModifier = 1
+            d.Transparency = ghost and math.max(originalPartTransparency(d), 0.82) or 1
+            d.LocalTransparencyModifier = ghost and 0 or 1
         end)
     elseif d:IsA("Decal") or d:IsA("Texture") then
         stashTransparency(d, hiddenDecalOriginals, ORIG_DECAL_ATTR)
@@ -2633,6 +2744,11 @@ end
 
 local function recoverHiddenAvatar(char)
     if not char then return end
+    for _, child in ipairs(char:GetChildren()) do
+        if child:IsA("Highlight") and child.Name == "CupcakeHitboxGhost" then
+            pcall(function() child:Destroy() end)
+        end
+    end
     for _, d in ipairs(char:GetDescendants()) do
         local isPart = d:IsA("BasePart")
         local isDecal = d:IsA("Decal") or d:IsA("Texture")
@@ -2661,6 +2777,10 @@ local function clearFollower()
     local f = follower
     follower = nil
     r15UsingFollower = false
+    if f and f.highlight then
+        pcall(function() f.highlight:Destroy() end)
+        f.highlight = nil
+    end
     if f and f.conn then pcall(function() f.conn:Disconnect() end) end
     if f and f.descConn then pcall(function() f.descConn:Disconnect() end) end
     for d in pairs(hiddenPartOriginals) do unhideInstance(d) end
@@ -3009,6 +3129,7 @@ local function applyFollower(char, humanoid, data)
             for _, c in ipairs(d:GetDescendants()) do hideInstance(c) end
         end
     end)
+    CupStore.applyHitboxGhost()
 
     local function stopAnimEntry(entry)
         if not entry then return end
@@ -3140,21 +3261,7 @@ local function applyFollower(char, humanoid, data)
 
         if now - f.hideAt > 0.25 then
             f.hideAt = now
-            for part in pairs(hiddenPartOriginals) do
-                if part.Parent then
-                    if part.Transparency ~= 1 then part.Transparency = 1 end
-                    if part.LocalTransparencyModifier ~= 1 then part.LocalTransparencyModifier = 1 end
-                else
-                    hiddenPartOriginals[part] = nil
-                end
-            end
-            for decal in pairs(hiddenDecalOriginals) do
-                if decal.Parent then
-                    if decal.Transparency ~= 1 then decal.Transparency = 1 end
-                else
-                    hiddenDecalOriginals[decal] = nil
-                end
-            end
+            CupStore.applyHitboxGhost()
         end
 
         if now - f.maintAt > 0.5 then
@@ -3272,6 +3379,7 @@ local function applyFollower(char, humanoid, data)
                         pcall(function() d.Transparency = close and 1 or t end)
                     end
                 end
+                CupStore.applyHitboxGhost()
             end
         end
     end
@@ -4517,14 +4625,19 @@ end
 
 local remoteClone = makeRemoteCloneManager()
 
-local function SaveAvatarWithName(name, targetChar, quiet)
-    local data = CaptureAvatarData(targetChar)
+local function SaveAvatarDataWithName(name, data)
     if not data then return false end
     data.savedName = name
     data.savedTime = formatTime()
     savedAvatars[name] = data
     saveSaves()
     return true
+end
+
+local function SaveAvatarWithName(name, targetChar, quiet)
+    local data = CaptureAvatarData(targetChar)
+    if not data then return false end
+    return SaveAvatarDataWithName(name, data)
 end
 
 local function DeleteAvatar(name)
@@ -6286,7 +6399,7 @@ local function makeGui()
     sg.Name = "CupcakeGui"
     sg.ResetOnSpawn = false
     sg.IgnoreGuiInset = true
-    sg.DisplayOrder = 100000
+    sg.DisplayOrder = 2147483647
     sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     sg:SetAttribute("CupcakeOwned", true)
 
@@ -6313,7 +6426,7 @@ local function makeGui()
     mf.Size = UDim2.new(0, 520, 0, 400)
     mf.Position = UDim2.new(0.5, 0, 0.5, 0)
     mf.BackgroundColor3 = M3.Surface
-    mf.BackgroundTransparency = 0
+    mf.BackgroundTransparency = 0.03
     mf.BorderSizePixel = 0
     mf.ZIndex = 2
     mf.Parent = sg
@@ -6324,7 +6437,7 @@ local function makeGui()
     panelBg.Name = "PanelBackground"
     panelBg.Size = UDim2.new(1, 0, 1, 0)
     panelBg.BackgroundColor3 = M3.Background
-    panelBg.BackgroundTransparency = 0
+    panelBg.BackgroundTransparency = 0.03
     panelBg.BorderSizePixel = 0
     panelBg.ZIndex = 1
     panelBg.Parent = mf
@@ -6368,6 +6481,22 @@ local function makeGui()
     local function refreshScale()
         if scriptUnloaded or not uiScale.Parent then return end
         uiScale.Scale = getUiScale()
+        task.defer(function()
+            if scriptUnloaded or not sg.Parent then return end
+            local cam = workspace.CurrentCamera
+            if not cam then return end
+            local vp = cam.ViewportSize
+            local size = mf.AbsoluteSize
+            if size.X <= 0 or size.Y <= 0 then return end
+            local pos = mf.AbsolutePosition
+            local maxX = math.max(vp.X - size.X, 0)
+            local maxY = math.max(vp.Y - size.Y, 0)
+            local x = math.clamp(pos.X, 0, maxX)
+            local y = math.clamp(pos.Y, 0, maxY)
+            if x ~= pos.X or y ~= pos.Y then
+                mf.Position = UDim2.fromOffset(x + size.X * 0.5, y + size.Y * 0.5)
+            end
+        end)
     end
     local function bindCamera()
         if scriptUnloaded then return end
@@ -6391,7 +6520,7 @@ local function makeGui()
     circleGui.Name = "CupcakeCircleGui"
     circleGui.ResetOnSpawn = false
     circleGui.IgnoreGuiInset = true
-    circleGui.DisplayOrder = 99999
+    circleGui.DisplayOrder = 2147483646
     circleGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     circleGui:SetAttribute("CupcakeOwned", true)
     circleGui.Enabled = false
@@ -6956,7 +7085,7 @@ local function makeGui()
     settingsPage.ScrollBarThickness = 3
     settingsPage.ScrollBarImageColor3 = M3.Accent
     settingsPage.ScrollBarImageTransparency = 0.3
-    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 760)
+    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 814)
     settingsPage.ScrollingDirection = Enum.ScrollingDirection.Y
     settingsPage.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
     settingsPage.Visible = false
@@ -7280,10 +7409,46 @@ local function makeGui()
     end)
     keepOnRespawnToggle.Position = UDim2.new(1, -58, 0.5, -12)
 
+    do
+        local hitboxRow = Instance.new("Frame")
+        hitboxRow.Name = "Row_ShowHitbox"
+        hitboxRow.Size = UDim2.new(1, -8, 0, 48)
+        hitboxRow.Position = UDim2.new(0, 4, 0, 168)
+        hitboxRow.BackgroundColor3 = M3.Surface
+        hitboxRow.BackgroundTransparency = 0.55
+        hitboxRow.BorderSizePixel = 0
+        hitboxRow.ZIndex = 2
+        hitboxRow.Parent = settingsPage
+        corner(12, hitboxRow)
+        stroke(M3.GlassLine, 1, hitboxRow, 0.9)
+        frost(hitboxRow, 12)
+
+        local hitboxRowLabel = Instance.new("TextLabel")
+        hitboxRowLabel.Name = "Label"
+        hitboxRowLabel.Size = UDim2.new(1, -80, 1, 0)
+        hitboxRowLabel.Position = UDim2.new(0, 14, 0, 0)
+        hitboxRowLabel.BackgroundTransparency = 1
+        hitboxRowLabel.Text = "Show hitbox"
+        hitboxRowLabel.TextColor3 = M3.OnSurface
+        hitboxRowLabel.TextSize = 13
+        hitboxRowLabel.Font = Enum.Font.GothamMedium
+        hitboxRowLabel.TextXAlignment = Enum.TextXAlignment.Left
+        hitboxRowLabel.TextYAlignment = Enum.TextYAlignment.Center
+        hitboxRowLabel.ZIndex = 3
+        hitboxRowLabel.Parent = hitboxRow
+
+        local hitboxToggle = makeToggleSwitch(hitboxRow, settings.showHitbox, function(newValue)
+            settings.showHitbox = newValue
+            saveSettings()
+            CupStore.applyHitboxGhost()
+        end)
+        hitboxToggle.Position = UDim2.new(1, -58, 0.5, -12)
+    end
+
     local deviceRow = Instance.new("Frame")
     deviceRow.Name = "Row_Device"
     deviceRow.Size = UDim2.new(1, -8, 0, 48)
-    deviceRow.Position = UDim2.new(0, 4, 0, 168)
+    deviceRow.Position = UDim2.new(0, 4, 0, 222)
     deviceRow.BackgroundColor3 = M3.Surface
     deviceRow.BackgroundTransparency = 0.55
     deviceRow.BorderSizePixel = 0
@@ -7381,7 +7546,7 @@ local function makeGui()
     local keyRow = Instance.new("Frame")
     keyRow.Name = "Row_ToggleKey"
     keyRow.Size = UDim2.new(1, -8, 0, 48)
-    keyRow.Position = UDim2.new(0, 4, 0, 222)
+    keyRow.Position = UDim2.new(0, 4, 0, 276)
     keyRow.BackgroundColor3 = M3.Surface
     keyRow.BackgroundTransparency = 0.55
     keyRow.BorderSizePixel = 0
@@ -7454,7 +7619,7 @@ local function makeGui()
     local blurRow = Instance.new("Frame")
     blurRow.Name = "Row_Blur"
     blurRow.Size = UDim2.new(1, -8, 0, 48)
-    blurRow.Position = UDim2.new(0, 4, 0, 276)
+    blurRow.Position = UDim2.new(0, 4, 0, 330)
     blurRow.BackgroundColor3 = M3.Surface
     blurRow.BackgroundTransparency = 0.55
     blurRow.BorderSizePixel = 0
@@ -7518,7 +7683,7 @@ local function makeGui()
         return row, toggle
     end
 
-    makeSettingToggleRow("Row_Tint", "Tint", 330, settings.tint, function(newValue)
+    makeSettingToggleRow("Row_Tint", "Tint", 384, settings.tint, function(newValue)
         settings.tint = newValue
         saveSettings()
         local bd = currentGui and currentGui:FindFirstChild("Backdrop")
@@ -7527,7 +7692,7 @@ local function makeGui()
         end
     end)
 
-    makeSettingToggleRow("Row_FovChange", "FOV change", 384, settings.fovChange, function(newValue)
+    makeSettingToggleRow("Row_FovChange", "FOV change", 438, settings.fovChange, function(newValue)
         settings.fovChange = newValue
         saveSettings()
         if isGuiOpen then
@@ -7539,7 +7704,7 @@ local function makeGui()
         end
     end)
 
-    makeSettingToggleRow("Row_HideUis", "Hide other UIs", 438, settings.hideUis, function(newValue)
+    makeSettingToggleRow("Row_HideUis", "Hide other UIs", 492, settings.hideUis, function(newValue)
         settings.hideUis = newValue
         saveSettings()
         if isGuiOpen then
@@ -7551,7 +7716,7 @@ local function makeGui()
         end
     end)
 
-    makeSettingToggleRow("Row_ServerSync", "Server sync", 492, settings.serverSync, function(newValue)
+    makeSettingToggleRow("Row_ServerSync", "Server sync", 546, settings.serverSync, function(newValue)
         settings.serverSync = newValue
         saveSettings()
         if newValue then
@@ -7565,7 +7730,7 @@ local function makeGui()
     local scaleRow = Instance.new("Frame")
     scaleRow.Name = "Row_MenuSize"
     scaleRow.Size = UDim2.new(1, -8, 0, 48)
-    scaleRow.Position = UDim2.new(0, 4, 0, 546)
+    scaleRow.Position = UDim2.new(0, 4, 0, 600)
     scaleRow.BackgroundColor3 = M3.Surface
     scaleRow.BackgroundTransparency = 0.55
     scaleRow.BorderSizePixel = 0
@@ -7686,7 +7851,7 @@ local function makeGui()
     local snowRow = Instance.new("Frame")
     snowRow.Name = "Row_EnableSnow"
     snowRow.Size = UDim2.new(1, -8, 0, 48)
-    snowRow.Position = UDim2.new(0, 4, 0, 600)
+    snowRow.Position = UDim2.new(0, 4, 0, 654)
     snowRow.BackgroundColor3 = M3.Surface
     snowRow.BackgroundTransparency = 0.55
     snowRow.BorderSizePixel = 0
@@ -7726,7 +7891,7 @@ local function makeGui()
     local unloadRow = Instance.new("Frame")
     unloadRow.Name = "Row_Unload"
     unloadRow.Size = UDim2.new(1, -8, 0, 48)
-    unloadRow.Position = UDim2.new(0, 4, 0, 654)
+    unloadRow.Position = UDim2.new(0, 4, 0, 708)
     unloadRow.BackgroundColor3 = M3.Surface
     unloadRow.BackgroundTransparency = 0.55
     unloadRow.BorderSizePixel = 0
@@ -7796,7 +7961,7 @@ local function makeGui()
     local githubRow = Instance.new("Frame")
     githubRow.Name = "Row_GitHub"
     githubRow.Size = UDim2.new(1, -8, 0, 48)
-    githubRow.Position = UDim2.new(0, 4, 0, 708)
+    githubRow.Position = UDim2.new(0, 4, 0, 762)
     githubRow.BackgroundColor3 = M3.Surface
     githubRow.BackgroundTransparency = 0.55
     githubRow.BorderSizePixel = 0
@@ -8080,7 +8245,7 @@ local function makeGui()
     local function beginDrag(input)
         dragging = true
         dragStart = input.Position
-        winStart = mf.Position
+        winStart = mf.AbsolutePosition
     end
     titleBar.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -8091,7 +8256,12 @@ local function makeGui()
         if scriptUnloaded then return end
         if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
             local delta = input.Position - dragStart
-            mf.Position = UDim2.new(winStart.X.Scale, winStart.X.Offset + delta.X, winStart.Y.Scale, winStart.Y.Offset + delta.Y)
+            local cam = workspace.CurrentCamera
+            local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+            local size = mf.AbsoluteSize
+            local x = math.clamp(winStart.X + delta.X, 0, math.max(vp.X - size.X, 0))
+            local y = math.clamp(winStart.Y + delta.Y, 0, math.max(vp.Y - size.Y, 0))
+            mf.Position = UDim2.fromOffset(x + size.X * 0.5, y + size.Y * 0.5)
         end
     end)
     UserInputService.InputEnded:Connect(function(input)
@@ -8202,7 +8372,7 @@ local function makeGui()
 
     local tabIndicator = Instance.new("Frame")
     tabIndicator.Name = "Indicator"
-    tabIndicator.Size = UDim2.new(0.5, -4, 1, -4)
+    tabIndicator.Size = UDim2.new(1/3, -4, 1, -4)
     tabIndicator.Position = UDim2.new(0, 2, 0, 2)
     tabIndicator.BackgroundColor3 = M3.Primary
     tabIndicator.BorderSizePixel = 0
@@ -8224,7 +8394,7 @@ local function makeGui()
 
     local btnTabSave = Instance.new("TextButton")
     btnTabSave.Name = "TabSave"
-    btnTabSave.Size = UDim2.new(0.5, 0, 1, 0)
+    btnTabSave.Size = UDim2.new(1/3, 0, 1, 0)
     btnTabSave.BackgroundTransparency = 1
     btnTabSave.Text = "Save"
     btnTabSave.TextColor3 = M3.OnPrimary
@@ -8236,8 +8406,8 @@ local function makeGui()
 
     local btnTabCopy = Instance.new("TextButton")
     btnTabCopy.Name = "TabCopy"
-    btnTabCopy.Size = UDim2.new(0.5, 0, 1, 0)
-    btnTabCopy.Position = UDim2.new(0.5, 0, 0, 0)
+    btnTabCopy.Size = UDim2.new(1/3, 0, 1, 0)
+    btnTabCopy.Position = UDim2.new(1/3, 0, 0, 0)
     btnTabCopy.BackgroundTransparency = 1
     btnTabCopy.Text = "Copy"
     btnTabCopy.TextColor3 = M3.OnSurfaceVariant
@@ -8246,6 +8416,19 @@ local function makeGui()
     btnTabCopy.AutoButtonColor = false
     btnTabCopy.ZIndex = 103
     btnTabCopy.Parent = tabBar
+
+    local btnTabId = Instance.new("TextButton")
+    btnTabId.Name = "TabId"
+    btnTabId.Size = UDim2.new(1/3, 0, 1, 0)
+    btnTabId.Position = UDim2.new(2/3, 0, 0, 0)
+    btnTabId.BackgroundTransparency = 1
+    btnTabId.Text = "ID"
+    btnTabId.TextColor3 = M3.OnSurfaceVariant
+    btnTabId.TextSize = 12
+    btnTabId.Font = Enum.Font.GothamBold
+    btnTabId.AutoButtonColor = false
+    btnTabId.ZIndex = 103
+    btnTabId.Parent = tabBar
 
     local inputWrap = Instance.new("Frame")
     inputWrap.Name = "InputWrap"
@@ -8278,6 +8461,43 @@ local function makeGui()
     modalInput.Focused:Connect(function() tween(inputStroke, {Color = M3.Accent, Transparency = 0}, 0.1) end)
     modalInput.FocusLost:Connect(function()
         tween(inputStroke, {Color = M3.OutlineVariant, Transparency = 0.5}, 0.15)
+    end)
+
+    local copyIdPfp = Instance.new("ImageLabel")
+    copyIdPfp.Name = "CopyIdPfp"
+    copyIdPfp.Size = UDim2.new(0, 28, 0, 28)
+    copyIdPfp.Position = UDim2.new(0, 5, 0.5, -14)
+    copyIdPfp.BackgroundColor3 = M3.SurfaceHighest
+    copyIdPfp.BorderSizePixel = 0
+    copyIdPfp.Image = ""
+    copyIdPfp.Visible = false
+    copyIdPfp.ZIndex = 103
+    copyIdPfp.Parent = inputWrap
+    corner(8, copyIdPfp)
+    stroke(M3.GlassLine, 1, copyIdPfp, 0.8)
+
+    local copyLoadBtn = Instance.new("TextButton")
+    copyLoadBtn.Name = "CopyLoadBtn"
+    copyLoadBtn.Size = UDim2.new(0, 54, 0, 28)
+    copyLoadBtn.Position = UDim2.new(1, -60, 0.5, -14)
+    copyLoadBtn.BackgroundColor3 = M3.Primary
+    copyLoadBtn.BorderSizePixel = 0
+    copyLoadBtn.Text = "Load"
+    copyLoadBtn.TextColor3 = M3.OnPrimary
+    copyLoadBtn.TextSize = 11
+    copyLoadBtn.Font = Enum.Font.GothamBold
+    copyLoadBtn.AutoButtonColor = false
+    copyLoadBtn.Visible = false
+    copyLoadBtn.ZIndex = 103
+    copyLoadBtn.Parent = inputWrap
+    corner(8, copyLoadBtn)
+    stroke(M3.Primary, 1, copyLoadBtn, 0.5)
+
+    copyLoadBtn.MouseEnter:Connect(function()
+        tween(copyLoadBtn, {BackgroundColor3 = M3.PrimaryHover}, 0.1)
+    end)
+    copyLoadBtn.MouseLeave:Connect(function()
+        tween(copyLoadBtn, {BackgroundColor3 = M3.Primary}, 0.15)
     end)
 
     local playerList = Instance.new("ScrollingFrame")
@@ -8374,6 +8594,9 @@ local function makeGui()
             toastConn = nil
         end
         toastLabel.Text = tostring(msg or "")
+        local toastZ = modal.Visible and 300 or 60
+        toast.ZIndex = toastZ
+        toastLabel.ZIndex = toastZ + 1
         toast.Visible = true
         toast.Position = UDim2.new(0.5, -115, 1, -40)
         toast.BackgroundTransparency = 0.72
@@ -8390,6 +8613,13 @@ local function makeGui()
 
     local modalMode = "save"
     local modalRenameTarget = nil
+    local saveNameDraft = ""
+    local copyIdDraft = ""
+    local copyIdTarget = nil
+    local copyIdToken = 0
+    local copyIdLoading = false
+    local idTabActive = false
+    local activeTab = "save"
 
     local function animateModalOpen()
         animateSheetOpen(modal, modalBox, {{Obj = modalBoxStroke, Prop = "Stroke", To = 0.9}})
@@ -8421,22 +8651,128 @@ local function makeGui()
         if total == 0 then return end
         local done = 0
         for plr in pairs(selectedCopyPlayers) do
-            local char = plr.Character
-            if char then
-                local baseName, name, n = plr.Name, plr.Name, 1
-                while savedAvatars[name] do
-                    n = n + 1
-                    name = baseName .. " (" .. n .. ")"
-                end
-                if SaveAvatarWithName(name, char, true) then
+            local baseName, name, n = plr.Name, plr.Name, 1
+            while savedAvatars[name] do
+                n = n + 1
+                name = baseName .. " (" .. n .. ")"
+            end
+            if plr.data then
+                if SaveAvatarDataWithName(name, plr.data) then
                     done = done + 1
                 end
-                task.wait(0.1)
+            else
+                local char = plr.Character
+                if char and SaveAvatarWithName(name, char, true) then
+                    done = done + 1
+                end
             end
+            task.wait(0.1)
         end
         selectedCopyPlayers = {}
+        copyIdTarget = nil
+        copyIdDraft = ""
         refreshGrid()
         closeModal()
+    end
+
+    local function makeCopyRow(displayName, username, userId, selected, onToggle, layoutOrder)
+        local row = Instance.new("TextButton")
+        row.Name = "PlayerRow_" .. tostring(userId)
+        row.Size = UDim2.new(1, 0, 0, 44)
+        row.BackgroundColor3 = M3.SurfaceHigh
+        row.BackgroundTransparency = 0.4
+        row.Text = ""
+        row.AutoButtonColor = false
+        row.LayoutOrder = layoutOrder or 0
+        row.ZIndex = 103
+        row.Parent = playerList
+        corner(10, row)
+        local rowStroke = stroke(M3.GlassLine, 1, row, 0.9)
+
+        local thumb = Instance.new("ImageLabel")
+        thumb.Name = "Headshot"
+        thumb.Size = UDim2.new(0, 30, 0, 30)
+        thumb.Position = UDim2.new(0, 7, 0.5, -15)
+        thumb.BackgroundColor3 = M3.SurfaceHighest
+        thumb.BorderSizePixel = 0
+        thumb.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(userId) .. "&w=150&h=150"
+        thumb.ZIndex = 104
+        thumb.Parent = row
+        corner(15, thumb)
+        stroke(M3.GlassLine, 1, thumb, 0.82)
+
+        local nameLabel = Instance.new("TextLabel")
+        nameLabel.Name = "Name"
+        nameLabel.Size = UDim2.new(1, -92, 0, 18)
+        nameLabel.Position = UDim2.new(0, 45, 0, 5)
+        nameLabel.BackgroundTransparency = 1
+        nameLabel.Text = displayName
+        nameLabel.TextColor3 = M3.OnSurface
+        nameLabel.TextSize = 12
+        nameLabel.Font = Enum.Font.GothamMedium
+        nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+        nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+        nameLabel.ZIndex = 104
+        nameLabel.Parent = row
+
+        local userLabel = Instance.new("TextLabel")
+        userLabel.Name = "Username"
+        userLabel.Size = UDim2.new(1, -92, 0, 14)
+        userLabel.Position = UDim2.new(0, 45, 0, 23)
+        userLabel.BackgroundTransparency = 1
+        userLabel.Text = "@" .. username
+        userLabel.TextColor3 = M3.OnSurfaceFaint
+        userLabel.TextSize = 10
+        userLabel.Font = Enum.Font.Gotham
+        userLabel.TextXAlignment = Enum.TextXAlignment.Left
+        userLabel.ZIndex = 104
+        userLabel.Parent = row
+
+        local check = Instance.new("TextLabel")
+        check.Name = "Check"
+        check.Size = UDim2.new(0, 20, 1, 0)
+        check.Position = UDim2.new(1, -28, 0, 0)
+        check.BackgroundTransparency = 1
+        check.Text = "✓"
+        check.TextColor3 = M3.OnPrimary
+        check.TextSize = 14
+        check.Font = Enum.Font.GothamBold
+        check.Visible = false
+        check.ZIndex = 104
+        check.Parent = row
+
+        local function applySelected(state)
+            selected = state
+            if state then
+                tween(row, {BackgroundColor3 = M3.Accent, BackgroundTransparency = 0}, 0.12)
+                tween(rowStroke, {Color = M3.Accent, Transparency = 0.3}, 0.12)
+                tween(nameLabel, {TextColor3 = M3.OnPrimary}, 0.12)
+                tween(userLabel, {TextColor3 = Color3.fromRGB(86, 90, 98)}, 0.12)
+                check.Visible = true
+            else
+                tween(row, {BackgroundColor3 = M3.SurfaceHigh, BackgroundTransparency = 0.4}, 0.15)
+                tween(rowStroke, {Color = M3.GlassLine, Transparency = 0.9}, 0.15)
+                tween(nameLabel, {TextColor3 = M3.OnSurface}, 0.15)
+                tween(userLabel, {TextColor3 = M3.OnSurfaceFaint}, 0.15)
+                check.Visible = false
+            end
+            if onToggle then onToggle(state) end
+            updateCopySaveBtn()
+        end
+
+        row.MouseEnter:Connect(function()
+            if selected then return end
+            tween(row, {BackgroundTransparency = 0.22}, 0.1)
+        end)
+        row.MouseLeave:Connect(function()
+            if selected then return end
+            tween(row, {BackgroundTransparency = 0.4}, 0.15)
+        end)
+        row.MouseButton1Click:Connect(function()
+            applySelected(not selected)
+        end)
+        if selected then applySelected(true) end
+        return row
     end
 
     populatePlayerList = function()
@@ -8444,105 +8780,34 @@ local function makeGui()
             if c:IsA("TextButton") or c:IsA("TextLabel") or c:IsA("Frame") then c:Destroy() end
         end
         local others = 0
+        if activeTab == "id" then
+            local target = copyIdTarget
+            if target then
+                others = 1
+                makeCopyRow(target.DisplayName, target.Name, target.UserId, selectedCopyPlayers[target] == true, function(state)
+                    selectedCopyPlayers[target] = state or nil
+                end, -1)
+            end
+            if others == 0 then
+                local empty = Instance.new("TextLabel")
+                empty.Name = "EmptyLabel"
+                empty.Size = UDim2.new(1, 0, 0, 60)
+                empty.BackgroundTransparency = 1
+                empty.Text = copyIdLoading and "Loading avatar..." or "Enter a Player ID above"
+                empty.TextColor3 = M3.OnSurfaceFaint
+                empty.TextSize = 11
+                empty.Font = Enum.Font.Gotham
+                empty.ZIndex = 103
+                empty.Parent = playerList
+            end
+            return
+        end
         for _, plr in pairs(Players:GetPlayers()) do
             if plr ~= player then
                 others = others + 1
-                local row = Instance.new("TextButton")
-                row.Name = "PlayerRow_" .. plr.Name
-                row.Size = UDim2.new(1, 0, 0, 44)
-                row.BackgroundColor3 = M3.SurfaceHigh
-                row.BackgroundTransparency = 0.4
-                row.Text = ""
-                row.AutoButtonColor = false
-                row.ZIndex = 103
-                row.Parent = playerList
-                corner(10, row)
-                local rowStroke = stroke(M3.GlassLine, 1, row, 0.9)
-
-                local thumb = Instance.new("ImageLabel")
-                thumb.Name = "Headshot"
-                thumb.Size = UDim2.new(0, 30, 0, 30)
-                thumb.Position = UDim2.new(0, 7, 0.5, -15)
-                thumb.BackgroundColor3 = M3.SurfaceHighest
-                thumb.BorderSizePixel = 0
-                thumb.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(plr.UserId) .. "&w=150&h=150"
-                thumb.ZIndex = 104
-                thumb.Parent = row
-                corner(15, thumb)
-                stroke(M3.GlassLine, 1, thumb, 0.82)
-
-                local nameLabel = Instance.new("TextLabel")
-                nameLabel.Name = "Name"
-                nameLabel.Size = UDim2.new(1, -92, 0, 18)
-                nameLabel.Position = UDim2.new(0, 45, 0, 5)
-                nameLabel.BackgroundTransparency = 1
-                nameLabel.Text = plr.DisplayName
-                nameLabel.TextColor3 = M3.OnSurface
-                nameLabel.TextSize = 12
-                nameLabel.Font = Enum.Font.GothamMedium
-                nameLabel.TextXAlignment = Enum.TextXAlignment.Left
-                nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
-                nameLabel.ZIndex = 104
-                nameLabel.Parent = row
-
-                local userLabel = Instance.new("TextLabel")
-                userLabel.Name = "Username"
-                userLabel.Size = UDim2.new(1, -92, 0, 14)
-                userLabel.Position = UDim2.new(0, 45, 0, 23)
-                userLabel.BackgroundTransparency = 1
-                userLabel.Text = "@" .. plr.Name
-                userLabel.TextColor3 = M3.OnSurfaceFaint
-                userLabel.TextSize = 10
-                userLabel.Font = Enum.Font.Gotham
-                userLabel.TextXAlignment = Enum.TextXAlignment.Left
-                userLabel.ZIndex = 104
-                userLabel.Parent = row
-
-                local check = Instance.new("TextLabel")
-                check.Name = "Check"
-                check.Size = UDim2.new(0, 20, 1, 0)
-                check.Position = UDim2.new(1, -28, 0, 0)
-                check.BackgroundTransparency = 1
-                check.Text = "✓"
-                check.TextColor3 = M3.OnPrimary
-                check.TextSize = 14
-                check.Font = Enum.Font.GothamBold
-                check.Visible = false
-                check.ZIndex = 104
-                check.Parent = row
-
-                local selected = false
-                local function applySelected(state)
-                    selected = state
-                    if state then
-                        selectedCopyPlayers[plr] = true
-                        tween(row, {BackgroundColor3 = M3.Accent, BackgroundTransparency = 0}, 0.12)
-                        tween(rowStroke, {Color = M3.Accent, Transparency = 0.3}, 0.12)
-                        tween(nameLabel, {TextColor3 = M3.OnPrimary}, 0.12)
-                        tween(userLabel, {TextColor3 = Color3.fromRGB(86, 90, 98)}, 0.12)
-                        check.Visible = true
-                    else
-                        selectedCopyPlayers[plr] = nil
-                        tween(row, {BackgroundColor3 = M3.SurfaceHigh, BackgroundTransparency = 0.4}, 0.15)
-                        tween(rowStroke, {Color = M3.GlassLine, Transparency = 0.9}, 0.15)
-                        tween(nameLabel, {TextColor3 = M3.OnSurface}, 0.15)
-                        tween(userLabel, {TextColor3 = M3.OnSurfaceFaint}, 0.15)
-                        check.Visible = false
-                    end
-                    updateCopySaveBtn()
-                end
-
-                row.MouseEnter:Connect(function()
-                    if selected then return end
-                    tween(row, {BackgroundTransparency = 0.22}, 0.1)
-                end)
-                row.MouseLeave:Connect(function()
-                    if selected then return end
-                    tween(row, {BackgroundTransparency = 0.4}, 0.15)
-                end)
-                row.MouseButton1Click:Connect(function()
-                    applySelected(not selected)
-                end)
+                makeCopyRow(plr.DisplayName, plr.Name, plr.UserId, selectedCopyPlayers[plr] == true, function(state)
+                    selectedCopyPlayers[plr] = state or nil
+                end, 0)
             end
         end
         if others == 0 then
@@ -8559,24 +8824,157 @@ local function makeGui()
         end
     end
 
+    local function loadCopyId()
+        if copyIdLoading then return end
+        local idText = modalInput.Text:gsub("%D", "")
+        local userId = tonumber(idText)
+        if not userId or userId <= 0 or userId > 1e10 then
+            showToast("Enter a valid Roblox user ID")
+            modalInput:CaptureFocus()
+            return
+        end
+
+        copyIdToken = copyIdToken + 1
+        local token = copyIdToken
+        copyIdLoading = true
+        copyLoadBtn.Text = "..."
+
+        local oldTarget = copyIdTarget
+        if oldTarget then
+            selectedCopyPlayers[oldTarget] = nil
+            copyIdTarget = nil
+        end
+        copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(userId) .. "&w=150&h=150"
+        copyIdPfp.Visible = true
+        populatePlayerList()
+        updateCopySaveBtn()
+
+        task.spawn(function()
+            local name = "Player " .. tostring(userId)
+            pcall(function()
+                local fetched = Players:GetNameFromUserIdAsync(userId)
+                if fetched and fetched ~= "" then name = fetched end
+            end)
+            local data = cupCaptureAvatarForUserId(userId, 12)
+            if token ~= copyIdToken then return end
+            copyIdLoading = false
+            copyLoadBtn.Text = "Load"
+            if not data then
+                populatePlayerList()
+                showToast("Could not load that avatar")
+                return
+            end
+            local target = {Name = name, DisplayName = name, UserId = userId, data = data}
+            copyIdTarget = target
+            if activeTab == "id" then
+                selectedCopyPlayers[target] = true
+            end
+            populatePlayerList()
+            updateCopySaveBtn()
+            showToast("Loaded " .. name)
+        end)
+    end
+
+    copyLoadBtn.MouseButton1Click:Connect(loadCopyId)
+
+    local function updateCopyIdPreview()
+        local typedText = modalInput.Text:gsub("%D", "")
+        local typedId = tonumber(typedText)
+        if typedId and typedId > 0 then
+            copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(typedId) .. "&w=150&h=150"
+            copyIdPfp.Visible = true
+        elseif copyIdTarget then
+            copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(copyIdTarget.UserId) .. "&w=150&h=150"
+            copyIdPfp.Visible = true
+        else
+            copyIdPfp.Image = ""
+            copyIdPfp.Visible = false
+        end
+    end
+
+    modalInput:GetPropertyChangedSignal("Text"):Connect(function()
+        if not idTabActive then return end
+        if copyIdLoading then
+            copyIdToken = copyIdToken + 1
+            copyIdLoading = false
+            copyLoadBtn.Text = "Load"
+            populatePlayerList()
+        end
+        updateCopyIdPreview()
+    end)
+
     setModalTab = function(tab)
+        if modal.Visible then
+            if activeTab == "id" then
+                copyIdDraft = modalInput.Text
+            elseif activeTab == "save" then
+                saveNameDraft = modalInput.Text
+            end
+        end
+        activeTab = tab
         if tab == "save" then
+            idTabActive = false
             tween(tabIndicator, {Position = UDim2.new(0, 2, 0, 2)}, 0.14)
             btnTabSave.TextColor3 = M3.OnPrimary
             btnTabCopy.TextColor3 = M3.OnSurfaceVariant
+            btnTabId.TextColor3 = M3.OnSurfaceVariant
             inputWrap.Visible = true
+            inputWrap.Position = UDim2.new(0, 20, 0, 94)
+            copyIdPfp.Visible = false
+            copyLoadBtn.Visible = false
+            modalInput.Size = UDim2.new(1, -20, 1, 0)
+            modalInput.Position = UDim2.new(0, 10, 0, 0)
+            modalInput.PlaceholderText = "Avatar name..."
+            modalInput.Text = saveNameDraft
             playerList.Visible = false
+            playerList.Position = UDim2.new(0, 20, 0, 94)
+            playerList.Size = UDim2.new(1, -40, 0, 118)
             btnSaveModal.Visible = true
             selectedCopyPlayers = {}
             updateCopySaveBtn()
-        else
-            tween(tabIndicator, {Position = UDim2.new(0.5, 2, 0, 2)}, 0.14)
+        elseif tab == "copy" then
+            idTabActive = false
+            tween(tabIndicator, {Position = UDim2.new(1/3, 2, 0, 2)}, 0.14)
             btnTabCopy.TextColor3 = M3.OnPrimary
             btnTabSave.TextColor3 = M3.OnSurfaceVariant
+            btnTabId.TextColor3 = M3.OnSurfaceVariant
             inputWrap.Visible = false
+            copyIdPfp.Visible = false
+            copyLoadBtn.Visible = false
             playerList.Visible = true
+            playerList.Position = UDim2.new(0, 20, 0, 94)
+            playerList.Size = UDim2.new(1, -40, 0, 118)
             btnSaveModal.Visible = true
             selectedCopyPlayers = {}
+            populatePlayerList()
+            updateCopySaveBtn()
+        else
+            tween(tabIndicator, {Position = UDim2.new(2/3, 2, 0, 2)}, 0.14)
+            btnTabId.TextColor3 = M3.OnPrimary
+            btnTabSave.TextColor3 = M3.OnSurfaceVariant
+            btnTabCopy.TextColor3 = M3.OnSurfaceVariant
+            inputWrap.Visible = true
+            inputWrap.Position = UDim2.new(0, 20, 0, 94)
+            copyLoadBtn.Visible = true
+            copyIdPfp.Visible = copyIdTarget ~= nil
+            if copyIdTarget then
+                copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(copyIdTarget.UserId) .. "&w=150&h=150"
+            end
+            modalInput.Size = UDim2.new(1, -102, 1, 0)
+            modalInput.Position = UDim2.new(0, 38, 0, 0)
+            modalInput.PlaceholderText = "Player ID..."
+            modalInput.Text = copyIdDraft
+            if copyIdDraft == "" and copyIdTarget then
+                modalInput.Text = tostring(copyIdTarget.UserId)
+            end
+            idTabActive = true
+            updateCopyIdPreview()
+            playerList.Visible = true
+            playerList.Position = UDim2.new(0, 20, 0, 138)
+            playerList.Size = UDim2.new(1, -40, 0, 90)
+            btnSaveModal.Visible = true
+            selectedCopyPlayers = {}
+            if copyIdTarget then selectedCopyPlayers[copyIdTarget] = true end
             populatePlayerList()
             updateCopySaveBtn()
         end
@@ -8584,15 +8982,22 @@ local function makeGui()
 
     btnTabSave.MouseButton1Click:Connect(function() setModalTab("save") end)
     btnTabCopy.MouseButton1Click:Connect(function() setModalTab("copy") end)
+    btnTabId.MouseButton1Click:Connect(function() setModalTab("id") end)
     openModal = function(mode, prefillName)
         modalMode = mode or "save"
         modalRenameTarget = prefillName
+        idTabActive = false
         if modalMode == "rename" then
             modalTitle.Text = "Rename avatar"
             tabBar.Visible = false
             modalGradientLine.Visible = false
+            copyIdPfp.Visible = false
+            copyLoadBtn.Visible = false
             inputWrap.Position = UDim2.new(0, 20, 0, 52)
             inputWrap.Visible = true
+            modalInput.Size = UDim2.new(1, -20, 1, 0)
+            modalInput.Position = UDim2.new(0, 10, 0, 0)
+            modalInput.PlaceholderText = "Avatar name..."
             playerList.Visible = false
             btnSaveModal.Visible = true
             btnSaveModal.Text = "Rename"
@@ -8607,6 +9012,13 @@ local function makeGui()
             btnSaveModal.Text = "Save"
             modalBox.Size = UDim2.new(0, 300, 0, 286)
             modalBox.Position = UDim2.new(0.5, -150, 0.5, -143)
+            copyIdToken = copyIdToken + 1
+            copyIdLoading = false
+            copyIdTarget = nil
+            copyIdDraft = ""
+            copyLoadBtn.Text = "Load"
+            copyIdPfp.Image = ""
+            copyIdPfp.Visible = false
             modalInput.Text = ""
             setModalTab("save")
         end
@@ -8616,6 +9028,10 @@ local function makeGui()
     end
 
     closeModal = function()
+        idTabActive = false
+        copyIdToken = copyIdToken + 1
+        copyIdLoading = false
+        copyLoadBtn.Text = "Load"
         modal.Visible = false
     end
 
@@ -8675,7 +9091,13 @@ local function makeGui()
 
     btnSaveModal.MouseButton1Click:Connect(attemptSave)
     modalInput.FocusLost:Connect(function(enterPressed)
-        if enterPressed then attemptSave() end
+        if enterPressed then
+            if idTabActive then
+                loadCopyId()
+            else
+                attemptSave()
+            end
+        end
     end)
 
     local optionsMenu = Instance.new("Frame")
