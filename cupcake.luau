@@ -7085,7 +7085,7 @@ local function makeGui()
     settingsPage.ScrollBarThickness = 3
     settingsPage.ScrollBarImageColor3 = M3.Accent
     settingsPage.ScrollBarImageTransparency = 0.3
-    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 814)
+    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 868)
     settingsPage.ScrollingDirection = Enum.ScrollingDirection.Y
     settingsPage.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
     settingsPage.Visible = false
@@ -7891,7 +7891,7 @@ local function makeGui()
     local unloadRow = Instance.new("Frame")
     unloadRow.Name = "Row_Unload"
     unloadRow.Size = UDim2.new(1, -8, 0, 48)
-    unloadRow.Position = UDim2.new(0, 4, 0, 708)
+    unloadRow.Position = UDim2.new(0, 4, 0, 816)
     unloadRow.BackgroundColor3 = M3.Surface
     unloadRow.BackgroundTransparency = 0.55
     unloadRow.BorderSizePixel = 0
@@ -7958,79 +7958,132 @@ local function makeGui()
         unloadScript()
     end)
 
-    local githubRow = Instance.new("Frame")
-    githubRow.Name = "Row_GitHub"
-    githubRow.Size = UDim2.new(1, -8, 0, 48)
-    githubRow.Position = UDim2.new(0, 4, 0, 762)
-    githubRow.BackgroundColor3 = M3.Surface
-    githubRow.BackgroundTransparency = 0.55
-    githubRow.BorderSizePixel = 0
-    githubRow.ZIndex = 2
-    githubRow.Parent = settingsPage
-    corner(12, githubRow)
-    stroke(M3.GlassLine, 1, githubRow, 0.9)
-    frost(githubRow, 12)
+    local function makeLinkIcon(parent, kind)
+        local icon = Instance.new("Frame")
+        icon.Name = "Icon"
+        icon.AnchorPoint = Vector2.new(0, 0.5)
+        icon.Size = UDim2.new(0, 22, 0, 22)
+        icon.Position = UDim2.new(0, 14, 0.5, 0)
+        icon.BackgroundTransparency = 1
+        icon.ZIndex = 3
+        icon.Parent = parent
 
-    local githubLabel = Instance.new("TextLabel")
-    githubLabel.Name = "Label"
-    githubLabel.Size = UDim2.new(1, -120, 0, 16)
-    githubLabel.Position = UDim2.new(0, 14, 0, 7)
-    githubLabel.BackgroundTransparency = 1
-    githubLabel.Text = "GitHub"
-    githubLabel.TextColor3 = M3.OnSurface
-    githubLabel.TextSize = 13
-    githubLabel.Font = Enum.Font.GothamMedium
-    githubLabel.TextXAlignment = Enum.TextXAlignment.Left
-    githubLabel.ZIndex = 3
-    githubLabel.Parent = githubRow
-
-    local githubHint = Instance.new("TextButton")
-    githubHint.Name = "Link"
-    githubHint.Size = UDim2.new(1, -120, 0, 14)
-    githubHint.Position = UDim2.new(0, 14, 0, 25)
-    githubHint.BackgroundTransparency = 1
-    githubHint.Text = "https://github.com/soynd/cupcake"
-    githubHint.TextColor3 = M3.Accent
-    githubHint.TextSize = 10
-    githubHint.Font = Enum.Font.Gotham
-    githubHint.TextXAlignment = Enum.TextXAlignment.Left
-    githubHint.AutoButtonColor = false
-    githubHint.ZIndex = 3
-    githubHint.Parent = githubRow
-
-    local githubBtn = Instance.new("TextButton")
-    githubBtn.Name = "CopyLink"
-    githubBtn.Size = UDim2.new(0, 86, 0, 26)
-    githubBtn.Position = UDim2.new(1, -100, 0.5, -13)
-    githubBtn.BackgroundColor3 = M3.SurfaceHigh
-    githubBtn.BackgroundTransparency = 1
-    githubBtn.BorderSizePixel = 0
-    githubBtn.Text = "Copy link"
-    githubBtn.TextColor3 = M3.Accent
-    githubBtn.TextSize = 11
-    githubBtn.Font = Enum.Font.GothamBold
-    githubBtn.AutoButtonColor = false
-    githubBtn.ZIndex = 3
-    githubBtn.Parent = githubRow
-    corner(8, githubBtn)
-    local githubStroke = stroke(M3.GlassLine, 1, githubBtn, 0.55)
-
-    local function copyGithubLink()
-        local ok = pcall(function() setclipboard("https://github.com/soynd/cupcake") end)
-        if showToast then
-            showToast(ok and "GitHub link copied" or "Could not copy the link")
+        local function piece(cx, cy, w, h, rot, color, z)
+            local f = Instance.new("Frame")
+            f.AnchorPoint = Vector2.new(0.5, 0.5)
+            f.Size = UDim2.new(0, w, 0, h)
+            f.Position = UDim2.new(0, cx, 0, cy)
+            f.Rotation = rot or 0
+            f.BackgroundColor3 = color or M3.Accent
+            f.BorderSizePixel = 0
+            f.ZIndex = z or 4
+            f.Parent = icon
+            corner(math.ceil(math.min(w, h) / 2), f)
+            return f
         end
+
+        if kind == "github" then
+            -- Octocat mark: round head with two cat ears.
+            piece(11, 12, 19, 17)
+            piece(5.5, 5, 6.5, 6.5, 45)
+            piece(16.5, 5, 6.5, 6.5, 45)
+        else
+            -- Discord mark: wide rounded face with two eyes and side tips.
+            local blurple = Color3.fromRGB(88, 101, 242)
+            piece(11, 12, 20, 13, 0, blurple)
+            piece(4.5, 6.5, 4.5, 4.5, 45, blurple)
+            piece(17.5, 6.5, 4.5, 4.5, 45, blurple)
+            piece(7.6, 11, 3.4, 4.6, -12, M3.Background, 5)
+            piece(14.4, 11, 3.4, 4.6, 12, M3.Background, 5)
+        end
+
+        return icon
     end
-    githubBtn.MouseEnter:Connect(function()
-        tween(githubBtn, {BackgroundTransparency = 0.75}, 0.12)
-        tween(githubStroke, {Transparency = 0.15}, 0.12)
-    end)
-    githubBtn.MouseLeave:Connect(function()
-        tween(githubBtn, {BackgroundTransparency = 1}, 0.15)
-        tween(githubStroke, {Transparency = 0.55}, 0.15)
-    end)
-    githubBtn.MouseButton1Click:Connect(copyGithubLink)
-    githubHint.MouseButton1Click:Connect(copyGithubLink)
+
+    local function makeLinkRow(rowName, title, url, y, kind, copiedText)
+        local row = Instance.new("Frame")
+        row.Name = rowName
+        row.Size = UDim2.new(1, -8, 0, 48)
+        row.Position = UDim2.new(0, 4, 0, y)
+        row.BackgroundColor3 = M3.Surface
+        row.BackgroundTransparency = 0.55
+        row.BorderSizePixel = 0
+        row.ZIndex = 2
+        row.Parent = settingsPage
+        corner(12, row)
+        stroke(M3.GlassLine, 1, row, 0.9)
+        frost(row, 12)
+
+        makeLinkIcon(row, kind)
+
+        local label = Instance.new("TextLabel")
+        label.Name = "Label"
+        label.Size = UDim2.new(1, -156, 0, 16)
+        label.Position = UDim2.new(0, 46, 0, 7)
+        label.BackgroundTransparency = 1
+        label.Text = title
+        label.TextColor3 = M3.OnSurface
+        label.TextSize = 13
+        label.Font = Enum.Font.GothamMedium
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.ZIndex = 3
+        label.Parent = row
+
+        local link = Instance.new("TextButton")
+        link.Name = "Link"
+        link.Size = UDim2.new(1, -156, 0, 14)
+        link.Position = UDim2.new(0, 46, 0, 25)
+        link.BackgroundTransparency = 1
+        link.Text = url
+        link.TextColor3 = M3.Accent
+        link.TextSize = 10
+        link.Font = Enum.Font.Gotham
+        link.TextXAlignment = Enum.TextXAlignment.Left
+        link.TextTruncate = Enum.TextTruncate.AtEnd
+        link.AutoButtonColor = false
+        link.ZIndex = 3
+        link.Parent = row
+
+        local btn = Instance.new("TextButton")
+        btn.Name = "CopyLink"
+        btn.Size = UDim2.new(0, 86, 0, 26)
+        btn.Position = UDim2.new(1, -100, 0.5, -13)
+        btn.BackgroundColor3 = M3.SurfaceHigh
+        btn.BackgroundTransparency = 1
+        btn.BorderSizePixel = 0
+        btn.Text = "Copy link"
+        btn.TextColor3 = M3.Accent
+        btn.TextSize = 11
+        btn.Font = Enum.Font.GothamBold
+        btn.AutoButtonColor = false
+        btn.ZIndex = 3
+        btn.Parent = row
+        corner(8, btn)
+        local btnStroke = stroke(M3.GlassLine, 1, btn, 0.55)
+
+        local function copyLink()
+            local ok = pcall(function() setclipboard(url) end)
+            if showToast then
+                showToast(ok and copiedText or "Could not copy the link")
+            end
+        end
+
+        btn.MouseEnter:Connect(function()
+            tween(btn, {BackgroundTransparency = 0.75}, 0.12)
+            tween(btnStroke, {Transparency = 0.15}, 0.12)
+        end)
+        btn.MouseLeave:Connect(function()
+            tween(btn, {BackgroundTransparency = 1}, 0.15)
+            tween(btnStroke, {Transparency = 0.55}, 0.15)
+        end)
+        btn.MouseButton1Click:Connect(copyLink)
+        link.MouseButton1Click:Connect(copyLink)
+
+        return row
+    end
+
+    makeLinkRow("Row_GitHub", "GitHub", "https://github.com/soynd/cupcake", 708, "github", "GitHub link copied")
+    makeLinkRow("Row_Discord", "Discord", "https://discord.gg/PQtGHe9Gaw", 762, "discord", "Discord link copied")
 
     local function createAvatarGridCard(name, data, order)
         local card = Instance.new("Frame")
