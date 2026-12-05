@@ -140,6 +140,7 @@ end
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local StarterGui = game:GetService("StarterGui")
+local GuiService = game:GetService("GuiService")
 local UserInputService = game:GetService("UserInputService")
 local InsertService = game:GetService("InsertService")
 local ContentProvider = game:GetService("ContentProvider")
@@ -181,6 +182,7 @@ local settings = {
     uiScale = 1,
     snow = true,
     showHitbox = false,
+    bgUrl = "",
     circleBtnPos = {X = 1, Y = 1, OffsetX = -54, OffsetY = -54},
     device = UserInputService.TouchEnabled and "Mobile" or "PC",
 }
@@ -189,31 +191,591 @@ _G.CupcakeRunId = ((_G.CupcakeRunId or 0) + 1) % 1000000
 _G.CupcakeUnloaded = false
 local myRunId = _G.CupcakeRunId
 
+-- Warm cream and rose palette picked to match the bunny / Crisp-Lits background.
 local M3 = {
-    Background       = Color3.fromRGB(30, 32, 36),
-    Surface          = Color3.fromRGB(44, 47, 53),
-    SurfaceHigh      = Color3.fromRGB(57, 61, 68),
-    SurfaceHighest   = Color3.fromRGB(72, 76, 84),
-    Primary          = Color3.fromRGB(250, 251, 253),
-    OnPrimary        = Color3.fromRGB(20, 22, 26),
-    PrimaryHover     = Color3.fromRGB(228, 231, 236),
-    Accent           = Color3.fromRGB(255, 255, 255),
-    OnSurface        = Color3.fromRGB(242, 244, 247),
-    OnSurfaceVariant = Color3.fromRGB(174, 180, 190),
-    OnSurfaceFaint   = Color3.fromRGB(132, 138, 148),
-    GlassLine        = Color3.fromRGB(255, 255, 255),
-    GlassTint        = Color3.fromRGB(200, 205, 212),
+    Background       = Color3.fromRGB(255, 247, 240),
+    Surface          = Color3.fromRGB(255, 250, 246),
+    SurfaceHigh      = Color3.fromRGB(252, 235, 224),
+    SurfaceHighest   = Color3.fromRGB(246, 216, 202),
+    Primary          = Color3.fromRGB(190, 80, 104),
+    OnPrimary        = Color3.fromRGB(255, 255, 255),
+    PrimaryHover     = Color3.fromRGB(205, 96, 120),
+    Accent           = Color3.fromRGB(168, 67, 90),
+    OnSurface        = Color3.fromRGB(74, 55, 48),
+    OnSurfaceVariant = Color3.fromRGB(126, 101, 90),
+    OnSurfaceFaint   = Color3.fromRGB(160, 136, 125),
+    GlassLine        = Color3.fromRGB(226, 198, 185),
+    GlassTint        = Color3.fromRGB(255, 245, 238),
     GlassGradientTop = Color3.fromRGB(255, 255, 255),
-    GlassGradientBot = Color3.fromRGB(210, 214, 220),
-    OutlineVariant   = Color3.fromRGB(96, 102, 112),
-    Backdrop         = Color3.fromRGB(110, 114, 120),
-    Error            = Color3.fromRGB(255, 100, 100),
-    ErrorContainer   = Color3.fromRGB(66, 36, 40),
-    Success          = Color3.fromRGB(110, 210, 145),
+    GlassGradientBot = Color3.fromRGB(250, 236, 227),
+    OutlineVariant   = Color3.fromRGB(216, 188, 174),
+    Backdrop         = Color3.fromRGB(58, 44, 40),
+    Error            = Color3.fromRGB(214, 83, 79),
+    ErrorContainer   = Color3.fromRGB(251, 224, 222),
+    Success          = Color3.fromRGB(111, 191, 115),
+    Petal            = Color3.fromRGB(247, 190, 205),
+    PreviewShadow    = Color3.fromRGB(196, 160, 146),
+    PreviewAmbient   = Color3.fromRGB(216, 200, 190),
+    BackdropTop      = Color3.fromRGB(72, 55, 49),
+    BackdropBot      = Color3.fromRGB(40, 30, 27),
 }
+
+local cupcakeDefaultTheme = table.clone(M3)
+
+-- Background picture support. Roblox can't load a raw image URL directly, so
+-- the picture is downloaded once into the executor folder and converted with
+-- getcustomasset/getsynasset. Users can paste any direct image link in Settings,
+-- or use an rbxassetid:// they uploaded themselves.
+local CUPCAKE_BG_DEFAULT_URL = "https://raw.githubusercontent.com/soynd/cupcake/refs/heads/main/cute_upscayl_4x_upscayl-standard-4x.png"
+-- Optional: if you upload the default picture to Roblox yourself, put its
+-- rbxassetid:// here and it will be used when no custom link is set.
+local CUPCAKE_BG_ASSET_ID = ""
+local cupcakeBgAssetByUrl = {}
+
+local function cupBackgroundTrim(text)
+    if type(text) ~= "string" then return "" end
+    return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function cupIsDirectAsset(url)
+    return url:match("^rbxassetid://%d+") ~= nil or url:match("^rbxthumb://") ~= nil
+end
+
+local function cupNormalizeImageUrl(url)
+    -- Turn normal GitHub file pages into their raw download URL automatically.
+    local user, repo, branch, path = url:match("^https?://github%.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$")
+    if user then
+        return "https://raw.githubusercontent.com/" .. user .. "/" .. repo .. "/" .. branch .. "/" .. path
+    end
+    local rUser, rRepo, rBranch, rPath = url:match("^https?://github%.com/([^/]+)/([^/]+)/raw/([^/]+)/(.+)$")
+    if rUser then
+        return "https://raw.githubusercontent.com/" .. rUser .. "/" .. rRepo .. "/" .. rBranch .. "/" .. rPath
+    end
+    return url
+end
+
+local function cupBackgroundUrl()
+    local raw = cupBackgroundTrim(settings.bgUrl)
+    if raw ~= "" then return raw end
+    if type(CUPCAKE_BG_ASSET_ID) == "string" and CUPCAKE_BG_ASSET_ID ~= "" then
+        return CUPCAKE_BG_ASSET_ID
+    end
+    return CUPCAKE_BG_DEFAULT_URL
+end
+
+local function cupBackgroundExtension(url)
+    local path = url:match("^[^?]+") or url
+    local base = path:match("[^/]+$") or ""
+    local ext = (base:match("%.([%a%d]+)$") or ""):lower()
+    if ext == "jpeg" then ext = "jpg" end
+    if ext ~= "png" and ext ~= "jpg" and ext ~= "gif" and ext ~= "webp" and ext ~= "bmp" then
+        ext = "png"
+    end
+    return ext
+end
+
+local function cupBackgroundHash(text)
+    local hash = 5381
+    for i = 1, #text do
+        hash = (hash * 33 + text:byte(i)) % 4294967296
+    end
+    return string.format("%08x", math.floor(hash))
+end
+
+local function cupLooksLikeImage(data)
+    if type(data) ~= "string" or #data < 12 then return false end
+    if data:sub(1, 8) == "\137PNG\r\n\26\n" then return true end
+    if data:sub(1, 3) == "\255\216\255" then return true end
+    local head = data:sub(1, 6)
+    if head == "GIF87a" or head == "GIF89a" then return true end
+    if data:sub(1, 4) == "RIFF" and data:sub(9, 12) == "WEBP" then return true end
+    if data:sub(1, 2) == "BM" then return true end
+    return false
+end
+
+local function cupBackgroundAsset(urlOverride)
+    local url = cupBackgroundTrim(urlOverride)
+    if url == "" then url = cupBackgroundUrl() end
+    if cupIsDirectAsset(url) then return url end
+    url = cupNormalizeImageUrl(url)
+    if url:match("^https?://") == nil then url = CUPCAKE_BG_DEFAULT_URL end
+
+    local cached = cupcakeBgAssetByUrl[url]
+    if cached then return cached end
+
+    local getCustom = nil
+    if type(getcustomasset) == "function" then
+        getCustom = getcustomasset
+    elseif type(getsynasset) == "function" then
+        getCustom = getsynasset
+    end
+    if not getCustom then return nil end
+
+    local file = "CupcakeAssets/bg_" .. cupBackgroundHash(url) .. "." .. cupBackgroundExtension(url)
+    local asset = nil
+    pcall(function()
+        if type(makefolder) == "function" and type(isfolder) == "function" then
+            if not isfolder("CupcakeAssets") then makefolder("CupcakeAssets") end
+        end
+
+        local canCheck = type(writefile) == "function" and type(isfile) == "function"
+        local valid = not canCheck
+        if canCheck then
+            valid = false
+            if isfile(file) then
+                if type(readfile) == "function" then
+                    local readOk, content = pcall(readfile, file)
+                    valid = readOk and cupLooksLikeImage(content)
+                else
+                    valid = true
+                end
+            end
+            if not valid then
+                local body = game:HttpGet(url)
+                if cupLooksLikeImage(body) then
+                    writefile(file, body)
+                    valid = true
+                end
+            end
+        end
+
+        if valid then
+            local ok, value = pcall(getCustom, file)
+            if ok and type(value) == "string" and value ~= "" then
+                asset = value
+            end
+        end
+    end)
+
+    if asset then cupcakeBgAssetByUrl[url] = asset end
+    return asset
+end
+
+-- Recolour the whole UI from the background picture. A small downscaled copy is
+-- read through EditableImage, then we build a soft tinted palette that keeps the
+-- cream-card look but borrows the picture's hue instead of always being rose.
+local cupcakeThemeByAsset = {}
+
+local function cupHsv(h, s, v)
+    return Color3.fromHSV((h % 1 + 1) % 1, math.clamp(s, 0, 1), math.clamp(v, 0, 1))
+end
+
+local function cupPaletteFromColors(avg, accent)
+    if typeof(avg) ~= "Color3" then return nil end
+    if typeof(accent) ~= "Color3" then accent = avg end
+    local h, s, v = accent:ToHSV()
+    local neutral = s < 0.05
+    if neutral then s = 0 end
+
+    local primaryS = neutral and 0 or math.clamp(s, 0.44, 0.78)
+    local primaryV = math.clamp(v, 0.46, 0.62)
+    local function tinted(sat, val)
+        return cupHsv(h, math.min(s * sat, 0.42), val)
+    end
+
+    return {
+        Background       = tinted(0.14, 0.988),
+        Surface          = tinted(0.10, 1),
+        SurfaceHigh      = tinted(0.30, 0.965),
+        SurfaceHighest   = tinted(0.42, 0.91),
+        Primary          = cupHsv(h, primaryS, primaryV),
+        PrimaryHover     = cupHsv(h, primaryS, math.min(primaryV + 0.07, 0.72)),
+        Accent           = cupHsv(h, math.min(primaryS + 0.06, 0.9), math.max(primaryV - 0.08, 0.3)),
+        OnPrimary        = Color3.fromRGB(255, 255, 255),
+        OnSurface        = tinted(0.50, 0.27),
+        OnSurfaceVariant = tinted(0.40, 0.47),
+        OnSurfaceFaint   = tinted(0.32, 0.62),
+        GlassLine        = tinted(0.34, 0.86),
+        GlassTint        = tinted(0.12, 1),
+        GlassGradientTop = tinted(0.06, 1),
+        GlassGradientBot = tinted(0.26, 0.97),
+        OutlineVariant   = tinted(0.34, 0.80),
+        Backdrop         = tinted(0.55, 0.22),
+        BackdropTop      = tinted(0.48, 0.29),
+        BackdropBot      = tinted(0.60, 0.15),
+        Petal            = neutral and cupHsv(h, 0, 0.93) or cupHsv(h, math.clamp(math.max(s, 0.22), 0, 0.55), 0.93),
+        PreviewShadow    = tinted(0.34, 0.70),
+        PreviewAmbient   = tinted(0.16, 0.92),
+    }
+end
+
+local function cupPaletteFromAsset(asset)
+    if type(asset) ~= "string" or asset == "" then return nil end
+    local cached = cupcakeThemeByAsset[asset]
+    if cached then return cached end
+
+    local ok, palette = pcall(function()
+        local AssetService = game:GetService("AssetService")
+        if not AssetService then return nil end
+        local src = nil
+        local okUri, uriImage = pcall(function()
+            return AssetService:CreateEditableImageAsync(Content.fromUri(asset))
+        end)
+        if okUri then src = uriImage end
+        if not src then
+            local id = asset:match("rbxassetid://(%d+)") or asset:match("^(%d+)$")
+            if id then
+                local okId, idImage = pcall(function()
+                    return AssetService:CreateEditableImageAsync(Content.fromAssetId(tonumber(id)))
+                end)
+                if okId then src = idImage end
+            end
+        end
+        if not src then return nil end
+        local sw, sh = src.Size.X, src.Size.Y
+        if sw < 1 or sh < 1 then
+            src:Destroy()
+            return nil
+        end
+
+        local side = 40
+        local small = AssetService:CreateEditableImage({Size = Vector2.new(side, side)})
+        small:DrawImageTransformed(Vector2.zero, Vector2.new(side / sw, side / sh), 0, src, {
+            CombineType = Enum.ImageCombineType.Overwrite,
+            PivotPoint = Vector2.zero,
+        })
+        src:Destroy()
+        local pixels = small:ReadPixelsBuffer(Vector2.zero, small.Size)
+        small:Destroy()
+
+        local tr, tg, tb, tn = 0, 0, 0, 0
+        local ar, ag, ab, aw = 0, 0, 0, 0
+        for i = 0, side * side - 1 do
+            local o = i * 4
+            local r = buffer.readu8(pixels, o)
+            local g = buffer.readu8(pixels, o + 1)
+            local b = buffer.readu8(pixels, o + 2)
+            local a = buffer.readu8(pixels, o + 3)
+            if a >= 128 then
+                tr, tg, tb, tn = tr + r, tg + g, tb + b, tn + 1
+                local _, ps, pv = Color3.fromRGB(r, g, b):ToHSV()
+                if ps >= 0.16 and pv >= 0.10 and pv <= 0.95 then
+                    local w = ps * (1 - math.abs(pv - 0.55))
+                    ar, ag, ab, aw = ar + r * w, ag + g * w, ab + b * w, aw + w
+                end
+            end
+        end
+        if tn == 0 then return nil end
+
+        local avg = Color3.fromRGB(tr / tn, tg / tn, tb / tn)
+        local accent = aw > 0 and Color3.fromRGB(ar / aw, ag / aw, ab / aw) or avg
+        return cupPaletteFromColors(avg, accent)
+    end)
+
+    if ok and type(palette) == "table" then
+        cupcakeThemeByAsset[asset] = palette
+        return palette
+    end
+    return nil
+end
+
+local function cupApplyPalette(palette)
+    if type(palette) ~= "table" then return false end
+    for key, value in pairs(palette) do
+        if cupcakeDefaultTheme[key] ~= nil and typeof(value) == "Color3" then
+            M3[key] = value
+        end
+    end
+    return true
+end
+
+local function cupResetPalette()
+    for key, value in pairs(cupcakeDefaultTheme) do
+        M3[key] = value
+    end
+end
+
+local function cupApplyTheme()
+    -- The bundled bunny picture already has a hand-tuned rose theme. Only sample
+    -- colours when the user picked their own picture, so the default UI keeps
+    -- its cream/rose look and startup never waits on a big download.
+    local raw = cupBackgroundTrim(settings.bgUrl)
+    local hasOverride = type(CUPCAKE_BG_ASSET_ID) == "string" and CUPCAKE_BG_ASSET_ID ~= ""
+    if raw == "" and not hasOverride then
+        cupResetPalette()
+        return false
+    end
+
+    local asset = cupBackgroundAsset()
+    local palette = asset and cupPaletteFromAsset(asset) or nil
+    if palette then
+        cupApplyPalette(palette)
+        return true
+    end
+    cupResetPalette()
+    return false
+end
+
+-- Opening a normal link (GitHub, Discord, ...) through GuiService is rejected
+-- by Roblox unless the domain is allowlisted. Executors usually expose their
+-- own opener; if not, fall back to the Linking message bus.
+local function cupUrlHost(url)
+    local host = url:match("^%a+://([^/]+)") or ""
+    return (host:gsub(":%d+$", ""):lower())
+end
+
+local function cupIsWhitelistedUrl(url)
+    local host = cupUrlHost(url)
+    if host == "roblox.com" or host:match("%.roblox%.com$") then return true end
+    if host == "youtube.com" or host:match("%.youtube%.com$") then
+        return url:match("youtube%.com/watch") ~= nil
+    end
+    if host == "stripe.com" or host:match("%.stripe%.com$") then return true end
+    if host == "vnggames.com" or host:match("%.vnggames%.com$") then return true end
+    return false
+end
+
+local function cupExecutorEnv()
+    local env = _G
+    if type(getgenv) == "function" then
+        local ok, genv = pcall(getgenv)
+        if ok and type(genv) == "table" then env = genv end
+    end
+    return env
+end
+
+local function cupGlobal(env, name)
+    local value = rawget(env, name)
+    if value == nil and env ~= _G then value = rawget(_G, name) end
+    return value
+end
+
+local function cupCopyText(text)
+    local directGetters = {
+        function() return setclipboard end,
+        function() return toclipboard end,
+        function() return setrbxclipboard end,
+        function() return SetClipboard end,
+    }
+    for _, get in ipairs(directGetters) do
+        local got, fn = pcall(get)
+        if got and type(fn) == "function" then
+            local ok = pcall(fn, text)
+            if ok then return true end
+        end
+    end
+    local tableGetters = {
+        function() return clipboard end,
+        function() return Clipboard end,
+        function() return syn end,
+        function() return fluxus end,
+        function() return solara end,
+        function() return secure end,
+        function() return cliptext end,
+    }
+    local methods = {"set", "settext", "setClipboard", "write", "setText"}
+    for _, get in ipairs(tableGetters) do
+        local got, t = pcall(get)
+        if got and type(t) == "table" then
+            for _, name in ipairs(methods) do
+                local fn = t[name]
+                if type(fn) == "function" then
+                    local ok = pcall(fn, text)
+                    if ok then return true end
+                end
+            end
+        end
+    end
+
+    local env = cupExecutorEnv()
+    local globals = {"setclipboard", "toclipboard", "setrbxclipboard", "SetClipboard"}
+    for _, name in ipairs(globals) do
+        local fn = cupGlobal(env, name)
+        if type(fn) == "function" then
+            local ok = pcall(fn, text)
+            if ok then return true end
+        end
+    end
+    local tables = {"clipboard", "Clipboard", "syn", "fluxus", "solara", "secure", "cliptext"}
+    for _, tname in ipairs(tables) do
+        local t = cupGlobal(env, tname)
+        if type(t) == "table" then
+            for _, name in ipairs(methods) do
+                local fn = t[name]
+                if type(fn) == "function" then
+                    local ok = pcall(fn, text)
+                    if ok then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function cupOpenBrowser(url)
+    if type(url) ~= "string" or url == "" then return false end
+    if not (url:match("^https?://") or cupIsDirectAsset(url)) then return false end
+
+    local names = {
+        "openurl", "OpenUrl", "openURL", "open_url", "OpenURL",
+        "openbrowser", "OpenBrowser", "open_page", "OpenPage",
+        "open_web", "OpenWebUrl", "open_link", "OpenLink",
+        "openBrowser", "openWebPage", "browser", "OpenInBrowser",
+        "open_browser", "OpenBrowserWindow", "openBrowserWindow",
+        "openExternal", "open_external", "launchurl", "launch_url",
+        "url_open", "open_url_in_browser", "openfile", "open_file",
+    }
+    local tried = {}
+    local function try(fn)
+        if tried[fn] then return false end
+        tried[fn] = true
+        local ok, res = pcall(fn, url)
+        return ok and res ~= false
+    end
+
+    -- Direct references work even when the executor keeps its globals outside
+    -- of _G (which rawget would miss). Getters keep nil entries from breaking
+    -- the ipairs loop.
+    local directGetters = {
+        function() return openurl end,
+        function() return OpenUrl end,
+        function() return openURL end,
+        function() return open_url end,
+        function() return OpenURL end,
+        function() return openbrowser end,
+        function() return OpenBrowser end,
+        function() return open_page end,
+        function() return OpenPage end,
+        function() return open_web end,
+        function() return OpenWebUrl end,
+        function() return open_link end,
+        function() return OpenLink end,
+        function() return openBrowser end,
+        function() return openWebPage end,
+        function() return browser end,
+        function() return OpenInBrowser end,
+        function() return open_browser end,
+        function() return OpenBrowserWindow end,
+        function() return openBrowserWindow end,
+        function() return openExternal end,
+        function() return open_external end,
+        function() return launchurl end,
+        function() return launch_url end,
+        function() return url_open end,
+        function() return open_url_in_browser end,
+    }
+    for _, get in ipairs(directGetters) do
+        local got, fn = pcall(get)
+        if got and type(fn) == "function" and try(fn) then return true end
+    end
+    local directTableGetters = {
+        function() return syn end,
+        function() return fluxus end,
+        function() return delta end,
+        function() return krnl end,
+        function() return hydrogen end,
+        function() return apollonium end,
+        function() return secure end,
+        function() return http end,
+        function() return solara end,
+        function() return apex end,
+    }
+    for _, get in ipairs(directTableGetters) do
+        local got, t = pcall(get)
+        if got and type(t) == "table" then
+            for _, name in ipairs(names) do
+                local fn = t[name]
+                if type(fn) == "function" and try(fn) then return true end
+            end
+        end
+    end
+
+    local env = cupExecutorEnv()
+    for _, name in ipairs(names) do
+        local fn = cupGlobal(env, name)
+        if type(fn) == "function" and try(fn) then return true end
+    end
+    for _, tname in ipairs({"syn", "fluxus", "delta", "krnl", "hydrogen", "apollonium", "secure", "http", "solara", "apex"}) do
+        local t = cupGlobal(env, tname)
+        if type(t) == "table" then
+            for _, name in ipairs(names) do
+                local fn = t[name]
+                if type(fn) == "function" and try(fn) then return true end
+            end
+        end
+    end
+
+    if cupIsWhitelistedUrl(url) then
+        local ok = pcall(function() GuiService:OpenBrowserWindow(url) end)
+        if ok then return true end
+    end
+
+    -- LinkingService:OpenUrl is what Roblox's own links use. It is protected for
+    -- normal scripts, but executors run with a high enough identity to call it.
+    local called, opened = pcall(function()
+        local linking = game:GetService("LinkingService")
+        if linking and linking.OpenUrl then
+            return linking:OpenUrl(url)
+        end
+        error("no LinkingService")
+    end)
+    if called and opened ~= false then return true, false end
+
+    -- Desktop executors that expose os.execute can hand the URL to the OS.
+    -- Apex on Linux has no documented opener, so this is the main chance there.
+    local osLib = cupGlobal(env, "os")
+    if type(osLib) ~= "table" then osLib = os end
+    local getenv = type(osLib) == "table" and osLib.getenv
+    local sys = type(getenv) == "function" and tostring(getenv("OS") or ""):lower() or ""
+    local unixUrl = "'" .. url:gsub("'", "'\\''") .. "'"
+    local command
+    if sys:find("windows") then
+        command = "cmd /c start \"\" \"" .. url:gsub('"', "%%22") .. "\""
+    elseif sys:find("mac") or sys:find("darwin") then
+        command = "open " .. unixUrl
+    else
+        command = "xdg-open " .. unixUrl
+    end
+
+    if type(osLib) == "table" and type(osLib.execute) == "function" then
+        local ok = pcall(osLib.execute, command)
+        if ok then return true, false end
+    end
+    -- Some Linux builds block os.execute but still expose io.popen.
+    local ioLib = cupGlobal(env, "io")
+    if type(ioLib) ~= "table" then ioLib = rawget(_G, "io") end
+    if type(ioLib) == "table" and type(ioLib.popen) == "function" then
+        local started, handle = pcall(ioLib.popen, command)
+        if started then
+            if handle and type(handle) == "userdata" then pcall(function() handle:close() end) end
+            return true, false
+        end
+    end
+
+    -- Universal fallback used by Roblox's own Linking core package. We cannot
+    -- tell whether the browser actually opened, so report it as unreliable.
+    local published = pcall(function()
+        local bus = game:GetService("MessageBusService")
+        bus:Publish(bus:GetMessageId("Linking", "openURLRequest"), {url = url})
+    end)
+    if published then return true, false end
+
+    return false
+end
 
 local savedAvatars = {}
 local currentGui = nil
+local cupcakeActiveTab = "avatars"
+local cupcakeSettingsScroll = 0
+
+local function cupApplyBackground(imageLabel)
+    if not imageLabel then
+        local gui = currentGui
+        local win = gui and gui:FindFirstChild("MainWindow")
+        imageLabel = win and win:FindFirstChild("BackgroundPicture")
+    end
+    if not imageLabel then return end
+
+    local token = (imageLabel:GetAttribute("CupcakeBgToken") or 0) + 1
+    imageLabel:SetAttribute("CupcakeBgToken", token)
+    task.spawn(function()
+        local asset = cupBackgroundAsset()
+        if imageLabel.Parent and imageLabel:GetAttribute("CupcakeBgToken") == token then
+            imageLabel.Image = asset or ""
+        end
+    end)
+end
+
 local circleGuiRef = nil
 local isGuiOpen = true
 local startSnow, stopSnow = nil, nil
@@ -453,6 +1015,9 @@ local function loadSettings()
         end
         if type(data.showHitbox) == "boolean" then
             settings.showHitbox = data.showHitbox
+        end
+        if type(data.bgUrl) == "string" then
+            settings.bgUrl = data.bgUrl
         end
         if data.circleBtnPos then
             settings.circleBtnPos = data.circleBtnPos
@@ -1527,11 +2092,11 @@ local function cupCreateModelFromDescription(desc, timeout, rigType)
     local done = false
     task.spawn(function()
         local ok, m = pcall(function()
-            return Players:CreateHumanoidModelFromDescription(desc, rigType or Enum.HumanoidRigType.R6)
+            return Players:CreateHumanoidModelFromDescriptionAsync(desc, rigType or Enum.HumanoidRigType.R6)
         end)
-        if (not ok or not m) and Players.CreateHumanoidModelFromDescriptionAsync then
+        if not ok or not m then
             ok, m = pcall(function()
-                return Players.CreateHumanoidModelFromDescriptionAsync(Players, desc, rigType or Enum.HumanoidRigType.R6)
+                return Players:CreateHumanoidModelFromDescription(desc, rigType or Enum.HumanoidRigType.R6)
             end)
         end
         if ok and m then
@@ -2567,11 +3132,11 @@ local function cupCaptureAvatarForUserId(userId, timeout)
     local done = false
     task.spawn(function()
         local ok, fetched = pcall(function()
-            return Players:GetHumanoidDescriptionFromUserId(id)
+            return Players:GetHumanoidDescriptionFromUserIdAsync(id)
         end)
-        if (not ok or not fetched) and Players.GetHumanoidDescriptionFromUserIdAsync then
+        if not ok or not fetched then
             ok, fetched = pcall(function()
-                return Players.GetHumanoidDescriptionFromUserIdAsync(Players, id)
+                return Players:GetHumanoidDescriptionFromUserId(id)
             end)
         end
         if ok and fetched then
@@ -2585,6 +3150,24 @@ local function cupCaptureAvatarForUserId(userId, timeout)
             end)
             model = cupCreateModelFromDescription(desc, timeout, rigType)
             if model then
+                task.wait()
+                task.wait()
+                local captureOk, captured = pcall(CaptureAvatarData, model)
+                if captureOk then data = captured end
+            end
+        end
+        if not data then
+            if model then pcall(function() model:Destroy() end); model = nil end
+            local modelOk, directModel = pcall(function()
+                return Players:CreateHumanoidModelFromUserIdAsync(id)
+            end)
+            if not modelOk or not directModel then
+                modelOk, directModel = pcall(function()
+                    return Players:CreateHumanoidModelFromUserId(id)
+                end)
+            end
+            if modelOk and directModel then
+                model = directModel
                 task.wait()
                 task.wait()
                 local captureOk, captured = pcall(CaptureAvatarData, model)
@@ -5694,9 +6277,9 @@ local function frost(parent, radius)
     local grad = Instance.new("UIGradient")
     grad.Name = "GlassGrad"
     grad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(226, 229, 234)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(192, 197, 205)),
+        ColorSequenceKeypoint.new(0, M3.GlassGradientTop),
+        ColorSequenceKeypoint.new(0.5, M3.SurfaceHigh),
+        ColorSequenceKeypoint.new(1, M3.GlassGradientBot),
     })
     grad.Transparency = NumberSequence.new({
         NumberSequenceKeypoint.new(0, 0.65),
@@ -5740,10 +6323,10 @@ local function gradientLine(parent, size, position, zIndex, speed, phase)
     animateGradient(
         line,
         {
-            ColorSequenceKeypoint.new(0, Color3.fromRGB(120, 124, 132)),
-            ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 255, 255)),
-            ColorSequenceKeypoint.new(0.55, Color3.fromRGB(255, 255, 255)),
-            ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 124, 132)),
+            ColorSequenceKeypoint.new(0, M3.Petal),
+            ColorSequenceKeypoint.new(0.45, M3.Primary),
+            ColorSequenceKeypoint.new(0.55, M3.Primary),
+            ColorSequenceKeypoint.new(1, M3.Petal),
         },
         {
             NumberSequenceKeypoint.new(0, 1),
@@ -6406,7 +6989,7 @@ local function makeGui()
     local backdrop = Instance.new("Frame")
     backdrop.Name = "Backdrop"
     backdrop.Size = UDim2.new(1, 0, 1, 0)
-    backdrop.BackgroundColor3 = Color3.fromRGB(24, 26, 30)
+    backdrop.BackgroundColor3 = M3.Backdrop
     backdrop.BackgroundTransparency = 1
     backdrop.BorderSizePixel = 0
     backdrop.ZIndex = 0
@@ -6415,8 +6998,8 @@ local function makeGui()
     local backdropGrad = Instance.new("UIGradient")
     backdropGrad.Rotation = 90
     backdropGrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(38, 41, 47)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(18, 20, 24)),
+        ColorSequenceKeypoint.new(0, M3.BackdropTop),
+        ColorSequenceKeypoint.new(1, M3.BackdropBot),
     })
     backdropGrad.Parent = backdrop
 
@@ -6431,13 +7014,27 @@ local function makeGui()
     mf.ZIndex = 2
     mf.Parent = sg
     corner(16, mf)
-    stroke(M3.GlassLine, 1, mf, 0.88)
+    stroke(M3.GlassLine, 1, mf, 0.72)
+
+    -- Picture background. It sits under the cream wash so the bunny stays soft
+    -- enough that labels and cards keep their contrast.
+    local bgImage = Instance.new("ImageLabel")
+    bgImage.Name = "BackgroundPicture"
+    bgImage.Size = UDim2.new(1, 0, 1, 0)
+    bgImage.BackgroundTransparency = 1
+    bgImage.BorderSizePixel = 0
+    bgImage.ScaleType = Enum.ScaleType.Crop
+    bgImage.ImageTransparency = 0.15
+    bgImage.ZIndex = 0
+    bgImage.Parent = mf
+    corner(16, bgImage)
+    cupApplyBackground(bgImage)
 
     local panelBg = Instance.new("Frame")
     panelBg.Name = "PanelBackground"
     panelBg.Size = UDim2.new(1, 0, 1, 0)
     panelBg.BackgroundColor3 = M3.Background
-    panelBg.BackgroundTransparency = 0.03
+    panelBg.BackgroundTransparency = 0.35
     panelBg.BorderSizePixel = 0
     panelBg.ZIndex = 1
     panelBg.Parent = mf
@@ -6445,11 +7042,30 @@ local function makeGui()
     local panelBgGrad = Instance.new("UIGradient")
     panelBgGrad.Rotation = 135
     panelBgGrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(64, 68, 76)),
-        ColorSequenceKeypoint.new(0.55, Color3.fromRGB(45, 48, 54)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(31, 33, 38)),
+        ColorSequenceKeypoint.new(0, M3.GlassGradientTop),
+        ColorSequenceKeypoint.new(0.55, M3.GlassTint),
+        ColorSequenceKeypoint.new(1, M3.GlassGradientBot),
     })
     panelBgGrad.Parent = panelBg
+
+    -- Soft pink petals scattered behind the cards for extra cuteness.
+    for _, petal in ipairs({
+        {0.08, 0.12, 74, 0.86}, {0.88, 0.22, 46, 0.9}, {0.16, 0.82, 58, 0.88},
+        {0.72, 0.74, 90, 0.9}, {0.45, 0.06, 34, 0.92}, {0.94, 0.58, 30, 0.9},
+    }) do
+        local dot = Instance.new("Frame")
+        dot.Name = "Petal"
+        dot.AnchorPoint = Vector2.new(0.5, 0.5)
+        dot.Size = UDim2.new(0, petal[3], 0, petal[3] * 0.62)
+        dot.Position = UDim2.new(petal[1], 0, petal[2], 0)
+        dot.Rotation = petal[1] * 90
+        dot.BackgroundColor3 = M3.Petal
+        dot.BackgroundTransparency = petal[4]
+        dot.BorderSizePixel = 0
+        dot.ZIndex = 1
+        dot.Parent = mf
+        corner(math.ceil(petal[3] * 0.5), dot)
+    end
 
     local clickSound = Instance.new("Sound")
     clickSound.SoundId = "rbxassetid://178104975"
@@ -6625,8 +7241,8 @@ local function makeGui()
         f.Name = "Snowflake"
         f.AnchorPoint = Vector2.new(0.5, 0.5)
         f.Size = UDim2.new(0, 3, 0, 3)
-        f.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-        f.BackgroundTransparency = 0.25
+        f.BackgroundColor3 = M3.Petal
+        f.BackgroundTransparency = 0.2
         f.BorderSizePixel = 0
         f.Active = false
         f.ZIndex = 1
@@ -7028,9 +7644,9 @@ local function makeGui()
     animateGradient(
         segIndicator,
         {
-            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(206, 210, 217)),
-            ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
+            ColorSequenceKeypoint.new(0, M3.PrimaryHover),
+            ColorSequenceKeypoint.new(0.5, M3.Primary),
+            ColorSequenceKeypoint.new(1, M3.PrimaryHover),
         },
         nil,
         1.1,
@@ -7085,12 +7701,15 @@ local function makeGui()
     settingsPage.ScrollBarThickness = 3
     settingsPage.ScrollBarImageColor3 = M3.Accent
     settingsPage.ScrollBarImageTransparency = 0.3
-    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 868)
+    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 954)
     settingsPage.ScrollingDirection = Enum.ScrollingDirection.Y
     settingsPage.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
     settingsPage.Visible = false
     settingsPage.ZIndex = 2
     settingsPage.Parent = contentArea
+    settingsPage:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+        cupcakeSettingsScroll = settingsPage.CanvasPosition.Y
+    end)
 
     local grid = Instance.new("ScrollingFrame")
     grid.Name = "Grid"
@@ -7122,6 +7741,7 @@ local function makeGui()
 
     selectTab = function(page, index, instant)
         closeAutoloadPopup()
+        cupcakeActiveTab = page
         local showAvatars = page == "avatars"
         local incoming = showAvatars and avatarsPage or settingsPage
         avatarsPage.Visible = showAvatars
@@ -7130,6 +7750,8 @@ local function makeGui()
             task.delay(0.03, function()
                 if avatarsPage.Visible then pokeFitPreviews(avatarsPage) end
             end)
+        else
+            settingsPage.CanvasPosition = Vector2.new(0, cupcakeSettingsScroll)
         end
         incoming.Position = UDim2.new(0, 0, 0, 0)
         if not instant then
@@ -7888,10 +8510,128 @@ local function makeGui()
     end)
     snowToggle.Position = UDim2.new(1, -58, 0.5, -12)
 
+    local bgRow = Instance.new("Frame")
+    bgRow.Name = "Row_BackgroundImage"
+    bgRow.Size = UDim2.new(1, -8, 0, 78)
+    bgRow.Position = UDim2.new(0, 4, 0, 708)
+    bgRow.BackgroundColor3 = M3.Surface
+    bgRow.BackgroundTransparency = 0.55
+    bgRow.BorderSizePixel = 0
+    bgRow.ZIndex = 2
+    bgRow.Parent = settingsPage
+    corner(12, bgRow)
+    stroke(M3.GlassLine, 1, bgRow, 0.9)
+    frost(bgRow, 12)
+
+    local bgLabel = Instance.new("TextLabel")
+    bgLabel.Name = "Label"
+    bgLabel.Size = UDim2.new(1, -28, 0, 16)
+    bgLabel.Position = UDim2.new(0, 14, 0, 7)
+    bgLabel.BackgroundTransparency = 1
+    bgLabel.Text = "Background image"
+    bgLabel.TextColor3 = M3.OnSurface
+    bgLabel.TextSize = 13
+    bgLabel.Font = Enum.Font.GothamMedium
+    bgLabel.TextXAlignment = Enum.TextXAlignment.Left
+    bgLabel.ZIndex = 3
+    bgLabel.Parent = bgRow
+
+    local bgHint = Instance.new("TextLabel")
+    bgHint.Name = "Hint"
+    bgHint.Size = UDim2.new(1, -28, 0, 14)
+    bgHint.Position = UDim2.new(0, 14, 0, 24)
+    bgHint.BackgroundTransparency = 1
+    bgHint.Text = "Paste a direct image link (GitHub, Imgur...). Empty = default. Colours follow it."
+    bgHint.TextColor3 = M3.OnSurfaceFaint
+    bgHint.TextSize = 10
+    bgHint.Font = Enum.Font.Gotham
+    bgHint.TextXAlignment = Enum.TextXAlignment.Left
+    bgHint.ZIndex = 3
+    bgHint.Parent = bgRow
+
+    local bgInput = Instance.new("TextBox")
+    bgInput.Name = "Input"
+    bgInput.Size = UDim2.new(1, -92, 0, 26)
+    bgInput.Position = UDim2.new(0, 14, 0, 44)
+    bgInput.BackgroundColor3 = M3.Background
+    bgInput.BackgroundTransparency = 0.45
+    bgInput.BorderSizePixel = 0
+    bgInput.Text = settings.bgUrl or ""
+    bgInput.PlaceholderText = "https://example.com/picture.png"
+    bgInput.PlaceholderColor3 = M3.OnSurfaceFaint
+    bgInput.TextColor3 = M3.OnSurface
+    bgInput.TextSize = 11
+    bgInput.Font = Enum.Font.Gotham
+    bgInput.TextXAlignment = Enum.TextXAlignment.Left
+    bgInput.ClearTextOnFocus = false
+    bgInput.ZIndex = 3
+    bgInput.Parent = bgRow
+    corner(8, bgInput)
+    local bgInputPad = Instance.new("UIPadding")
+    bgInputPad.PaddingLeft = UDim.new(0, 8)
+    bgInputPad.PaddingRight = UDim.new(0, 8)
+    bgInputPad.Parent = bgInput
+    local bgInputStroke = stroke(M3.OutlineVariant, 1, bgInput, 0.5)
+
+    local bgSet = Instance.new("TextButton")
+    bgSet.Name = "Set"
+    bgSet.Size = UDim2.new(0, 64, 0, 26)
+    bgSet.Position = UDim2.new(1, -78, 0, 44)
+    bgSet.BackgroundColor3 = M3.Primary
+    bgSet.BorderSizePixel = 0
+    bgSet.Text = "Apply"
+    bgSet.TextColor3 = M3.OnPrimary
+    bgSet.TextSize = 11
+    bgSet.Font = Enum.Font.GothamBold
+    bgSet.AutoButtonColor = false
+    bgSet.ZIndex = 4
+    bgSet.Parent = bgRow
+    corner(8, bgSet)
+    stroke(M3.Primary, 1, bgSet, 0.55)
+
+    local function applyBackgroundLink()
+        local raw = cupBackgroundTrim(bgInput.Text)
+        if raw ~= "" and not (raw:match("^https?://") or cupIsDirectAsset(raw)) then
+            showToast("Enter a valid image link")
+            return
+        end
+        raw = cupNormalizeImageUrl(raw)
+        if bgInput.Text ~= raw then bgInput.Text = raw end
+        settings.bgUrl = raw
+        saveSettings()
+
+        -- Rebuild the window with colours sampled from the new picture. The
+        -- rebuilt GUI keeps the Settings tab open and shows the toast.
+        local custom = raw ~= "" or (type(CUPCAKE_BG_ASSET_ID) == "string" and CUPCAKE_BG_ASSET_ID ~= "")
+        local asset = custom and cupBackgroundAsset() or true
+        local themed = cupApplyTheme()
+        makeGui()
+        if showToastRef then
+            if raw ~= "" and not asset then
+                showToastRef("Couldn't load that image — using fallback colours")
+            elseif raw == "" then
+                showToastRef(themed and "Default background and colours restored" or "Using the default background")
+            else
+                showToastRef(themed and "Background and UI colours updated" or "Background updated")
+            end
+        end
+    end
+
+    bgInput.Focused:Connect(function()
+        tween(bgInputStroke, {Color = M3.Accent, Transparency = 0}, 0.1)
+    end)
+    bgInput.FocusLost:Connect(function(enterPressed)
+        tween(bgInputStroke, {Color = M3.OutlineVariant, Transparency = 0.5}, 0.15)
+        if enterPressed then applyBackgroundLink() end
+    end)
+    bgSet.MouseButton1Click:Connect(applyBackgroundLink)
+    bgSet.MouseEnter:Connect(function() tween(bgSet, {BackgroundColor3 = M3.PrimaryHover}, 0.1) end)
+    bgSet.MouseLeave:Connect(function() tween(bgSet, {BackgroundColor3 = M3.Primary}, 0.15) end)
+
     local unloadRow = Instance.new("Frame")
     unloadRow.Name = "Row_Unload"
     unloadRow.Size = UDim2.new(1, -8, 0, 48)
-    unloadRow.Position = UDim2.new(0, 4, 0, 816)
+    unloadRow.Position = UDim2.new(0, 4, 0, 900)
     unloadRow.BackgroundColor3 = M3.Surface
     unloadRow.BackgroundTransparency = 0.55
     unloadRow.BorderSizePixel = 0
@@ -8000,7 +8740,7 @@ local function makeGui()
         return icon
     end
 
-    local function makeLinkRow(rowName, title, url, y, kind, copiedText)
+    local function makeLinkRow(rowName, title, url, y, kind, openedText)
         local row = Instance.new("Frame")
         row.Name = rowName
         row.Size = UDim2.new(1, -8, 0, 48)
@@ -8039,19 +8779,18 @@ local function makeGui()
         link.TextSize = 10
         link.Font = Enum.Font.Gotham
         link.TextXAlignment = Enum.TextXAlignment.Left
-        link.TextTruncate = Enum.TextTruncate.AtEnd
         link.AutoButtonColor = false
         link.ZIndex = 3
         link.Parent = row
 
         local btn = Instance.new("TextButton")
-        btn.Name = "CopyLink"
+        btn.Name = "OpenLink"
         btn.Size = UDim2.new(0, 86, 0, 26)
         btn.Position = UDim2.new(1, -100, 0.5, -13)
         btn.BackgroundColor3 = M3.SurfaceHigh
         btn.BackgroundTransparency = 1
         btn.BorderSizePixel = 0
-        btn.Text = "Copy link"
+        btn.Text = "Open link"
         btn.TextColor3 = M3.Accent
         btn.TextSize = 11
         btn.Font = Enum.Font.GothamBold
@@ -8061,10 +8800,18 @@ local function makeGui()
         corner(8, btn)
         local btnStroke = stroke(M3.GlassLine, 1, btn, 0.55)
 
-        local function copyLink()
-            local ok = pcall(function() setclipboard(url) end)
+        local function openLink()
+            local opened, reliable = cupOpenBrowser(url)
+            if opened and reliable ~= false then
+                if showToast then showToast(openedText or "Opening in your browser") end
+                return
+            end
+            -- Opening is best-effort and can fail silently in some executors.
+            -- Always leave the link on the clipboard as the reliable fallback.
+            local copied = cupCopyText(url)
             if showToast then
-                showToast(ok and copiedText or "Could not copy the link")
+                showToast(copied and "Link copied — use it if the browser didn't open"
+                    or "Could not open the link")
             end
         end
 
@@ -8076,14 +8823,14 @@ local function makeGui()
             tween(btn, {BackgroundTransparency = 1}, 0.15)
             tween(btnStroke, {Transparency = 0.55}, 0.15)
         end)
-        btn.MouseButton1Click:Connect(copyLink)
-        link.MouseButton1Click:Connect(copyLink)
+        btn.MouseButton1Click:Connect(openLink)
+        link.MouseButton1Click:Connect(openLink)
 
         return row
     end
 
-    makeLinkRow("Row_GitHub", "GitHub", "https://github.com/soynd/cupcake", 708, "github", "GitHub link copied")
-    makeLinkRow("Row_Discord", "Discord", "https://discord.gg/PQtGHe9Gaw", 762, "discord", "Discord link copied")
+    makeLinkRow("Row_GitHub", "GitHub", "https://github.com/soynd/cupcake", 792, "github", "Opening GitHub in your browser")
+    makeLinkRow("Row_Discord", "Discord", "https://discord.gg/PQtGHe9Gaw", 846, "discord", "Opening Discord in your browser")
 
     local function createAvatarGridCard(name, data, order)
         local card = Instance.new("Frame")
@@ -8140,8 +8887,8 @@ local function makeGui()
         previewShadow.AnchorPoint = Vector2.new(0.5, 0.5)
         previewShadow.Size = UDim2.new(0, 28, 0, 7)
         previewShadow.Position = UDim2.new(0.5, 0, 1, -6)
-        previewShadow.BackgroundColor3 = Color3.fromRGB(118, 124, 134)
-        previewShadow.BackgroundTransparency = 0.8
+        previewShadow.BackgroundColor3 = M3.PreviewShadow
+        previewShadow.BackgroundTransparency = 0.78
         previewShadow.BorderSizePixel = 0
         previewShadow.ZIndex = 4
         previewShadow.Parent = chip
@@ -8151,7 +8898,7 @@ local function makeGui()
         previewViewport.Name = "NpcPreview"
         previewViewport.Size = UDim2.new(1, 0, 1, 0)
         previewViewport.BackgroundTransparency = 1
-        previewViewport.Ambient = Color3.fromRGB(116, 120, 128)
+        previewViewport.Ambient = M3.PreviewAmbient
         previewViewport.LightColor = Color3.fromRGB(255, 255, 255)
         previewViewport.LightDirection = Vector3.new(-0.4, -1, 0.6)
         previewViewport.ZIndex = 6
@@ -8349,7 +9096,7 @@ local function makeGui()
     local modal = Instance.new("Frame")
     modal.Name = "Modal"
     modal.Size = UDim2.new(1, 0, 1, 0)
-    modal.BackgroundColor3 = Color3.fromRGB(18, 20, 24)
+    modal.BackgroundColor3 = M3.Backdrop
     modal.BackgroundTransparency = 0.45
     modal.BorderSizePixel = 0
     modal.ZIndex = 100
@@ -8381,9 +9128,9 @@ local function makeGui()
     modalGrad.Name = "ModalGrad"
     modalGrad.Rotation = 90
     modalGrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(68, 72, 80)),
-        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(50, 53, 60)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(36, 38, 44)),
+        ColorSequenceKeypoint.new(0, M3.GlassGradientTop),
+        ColorSequenceKeypoint.new(0.5, M3.GlassTint),
+        ColorSequenceKeypoint.new(1, M3.GlassGradientBot),
     })
     modalGrad.Transparency = NumberSequence.new({
         NumberSequenceKeypoint.new(0, 0.02),
@@ -8435,9 +9182,9 @@ local function makeGui()
     animateGradient(
         tabIndicator,
         {
-            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(206, 210, 217)),
-            ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
+            ColorSequenceKeypoint.new(0, M3.PrimaryHover),
+            ColorSequenceKeypoint.new(0.5, M3.Primary),
+            ColorSequenceKeypoint.new(1, M3.PrimaryHover),
         },
         nil,
         1.1,
@@ -8617,6 +9364,7 @@ local function makeGui()
     toast.BackgroundTransparency = 0.72
     toast.BorderSizePixel = 0
     toast.ZIndex = 60
+    toast.Active = false
     toast.Visible = false
     toast.Parent = mf
     corner(12, toast)
@@ -8633,6 +9381,7 @@ local function makeGui()
     toastLabel.TextSize = 11
     toastLabel.Font = Enum.Font.GothamMedium
     toastLabel.TextWrapped = true
+    toastLabel.Active = false
     toastLabel.ZIndex = 61
     toastLabel.Parent = toast
 
@@ -8679,16 +9428,27 @@ local function makeGui()
     end
 
     copyPlayerAvatar = function(plr)
-        local char = plr.Character
-        if not char then return end
         local baseName, name, n = plr.Name, plr.Name, 1
         while savedAvatars[name] do
             n = n + 1
             name = baseName .. " (" .. n .. ")"
         end
-        if SaveAvatarWithName(name, char) then
+        local char = plr.Character
+        local saved = false
+        if char then
+            saved = SaveAvatarWithName(name, char)
+        end
+        if not saved and plr.UserId and plr.UserId > 0 then
+            local data = cupCaptureAvatarForUserId(plr.UserId, 12)
+            if data then
+                saved = SaveAvatarDataWithName(name, data)
+            end
+        end
+        if saved then
             refreshGrid()
             closeModal()
+        elseif showToast then
+            showToast("Could not copy that fit")
         end
     end
 
@@ -8701,31 +9461,50 @@ local function makeGui()
     local function saveSelectedPlayers()
         local total = 0
         for _ in pairs(selectedCopyPlayers) do total = total + 1 end
-        if total == 0 then return end
+        if total == 0 then
+            if showToast then showToast("Select a fit to save") end
+            return
+        end
         local done = 0
         for plr in pairs(selectedCopyPlayers) do
-            local baseName, name, n = plr.Name, plr.Name, 1
+            local plrName = "Avatar"
+            pcall(function() plrName = plr.Name end)
+            local baseName, name, n = plrName, plrName, 1
             while savedAvatars[name] do
                 n = n + 1
                 name = baseName .. " (" .. n .. ")"
             end
-            if plr.data then
-                if SaveAvatarDataWithName(name, plr.data) then
-                    done = done + 1
-                end
-            else
-                local char = plr.Character
-                if char and SaveAvatarWithName(name, char, true) then
-                    done = done + 1
+            local plrData, char, userId = nil, nil, nil
+            pcall(function() plrData = plr.data end)
+            pcall(function() char = plr.Character end)
+            pcall(function() userId = plr.UserId end)
+            local saved = false
+            if plrData then
+                saved = SaveAvatarDataWithName(name, plrData)
+            elseif char then
+                saved = SaveAvatarWithName(name, char, true)
+            end
+            if not saved and userId and userId > 0 then
+                local data = cupCaptureAvatarForUserId(userId, 12)
+                if data then
+                    saved = SaveAvatarDataWithName(name, data)
                 end
             end
+            if saved then done = done + 1 end
             task.wait(0.1)
+        end
+        if done == 0 then
+            if showToast then showToast("Could not copy that fit") end
+            return
         end
         selectedCopyPlayers = {}
         copyIdTarget = nil
         copyIdDraft = ""
         refreshGrid()
         closeModal()
+        if showToast then
+            showToast(done == 1 and "Saved 1 fit" or ("Saved " .. done .. " fits"))
+        end
     end
 
     local function makeCopyRow(displayName, username, userId, selected, onToggle, layoutOrder)
@@ -8800,7 +9579,7 @@ local function makeGui()
                 tween(row, {BackgroundColor3 = M3.Accent, BackgroundTransparency = 0}, 0.12)
                 tween(rowStroke, {Color = M3.Accent, Transparency = 0.3}, 0.12)
                 tween(nameLabel, {TextColor3 = M3.OnPrimary}, 0.12)
-                tween(userLabel, {TextColor3 = Color3.fromRGB(86, 90, 98)}, 0.12)
+                tween(userLabel, {TextColor3 = M3.OnSurfaceFaint}, 0.12)
                 check.Visible = true
             else
                 tween(row, {BackgroundColor3 = M3.SurfaceHigh, BackgroundTransparency = 0.4}, 0.15)
@@ -8881,7 +9660,7 @@ local function makeGui()
         if copyIdLoading then return end
         local idText = modalInput.Text:gsub("%D", "")
         local userId = tonumber(idText)
-        if not userId or userId <= 0 or userId > 1e10 then
+        if not userId or userId <= 0 or userId > 1e15 then
             showToast("Enter a valid Roblox user ID")
             modalInput:CaptureFocus()
             return
@@ -9092,7 +9871,7 @@ local function makeGui()
     modalBgBtn.MouseButton1Click:Connect(closeModal)
 
     local function attemptSave()
-        if playerList.Visible and modalMode ~= "rename" then
+        if (activeTab == "copy" or activeTab == "id") and modalMode ~= "rename" then
             saveSelectedPlayers()
             return
         end
@@ -9170,9 +9949,9 @@ local function makeGui()
     optionsGrad.Name = "MenuGrad"
     optionsGrad.Rotation = 90
     optionsGrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(66, 70, 78)),
-        ColorSequenceKeypoint.new(0.55, Color3.fromRGB(48, 51, 58)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(36, 38, 44)),
+        ColorSequenceKeypoint.new(0, M3.GlassGradientTop),
+        ColorSequenceKeypoint.new(0.55, M3.GlassTint),
+        ColorSequenceKeypoint.new(1, M3.GlassGradientBot),
     })
     optionsGrad.Transparency = NumberSequence.new({
         NumberSequenceKeypoint.new(0, 0.02),
@@ -9194,7 +9973,7 @@ local function makeGui()
     local optionsMenuBg = Instance.new("TextButton")
     optionsMenuBg.Name = "OptionsMenuBg"
     optionsMenuBg.Size = UDim2.new(1, 0, 1, 0)
-    optionsMenuBg.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
+    optionsMenuBg.BackgroundColor3 = M3.Backdrop
     optionsMenuBg.BackgroundTransparency = 0.82
     optionsMenuBg.Text = ""
     optionsMenuBg.AutoButtonColor = false
@@ -9320,7 +10099,7 @@ local function makeGui()
         if deleteConfirmTarget ~= optionsMenuTarget then
             deleteConfirmTarget = optionsMenuTarget
             btnMenuDelete.Text = "Confirm?"
-            btnMenuDelete.TextColor3 = Color3.fromRGB(255, 150, 150)
+            btnMenuDelete.TextColor3 = M3.Error
             if deleteConfirmTimer then task.cancel(deleteConfirmTimer) end
             deleteConfirmTimer = task.delay(2.5, resetDeleteConfirm)
             return
@@ -9363,7 +10142,10 @@ local function makeGui()
         animateOptionsScale(1, 0.18)
     end
 
-    pcall(function() selectTab("avatars", 0, true) end)
+    pcall(function()
+        selectTab(cupcakeActiveTab == "settings" and "settings" or "avatars",
+            cupcakeActiveTab == "settings" and 1 or 0, true)
+    end)
     sg.Parent = pg
     currentGui = sg
     if oldGui then oldGui:Destroy() end
@@ -9434,6 +10216,7 @@ end
 CupStore.sync()
 
 recoverHiddenUis()
+pcall(cupApplyTheme)
 makeGui()
 
 do
