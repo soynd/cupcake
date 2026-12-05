@@ -3472,6 +3472,9 @@ end
 
 -- Executor-friendly HTTP used for the public avatar web API. The script is
 -- normally loaded through game:HttpGet, so that path is tried first.
+-- Everything lives inside one table so the main chunk stays under Delta's
+-- 200-register limit.
+local cupHttp = (function()
 local cupResolvedUserIds = {}
 local cupOutfitCache = {}
 
@@ -3774,6 +3777,13 @@ local function cupCaptureAvatarFromOutfitId(outfitId, timeout)
     pcall(function() fetched:Destroy() end)
     return data
 end
+
+return {
+    ResolveUserId = cupResolveUserId,
+    FetchUserOutfits = cupFetchUserOutfits,
+    CaptureOutfit = cupCaptureAvatarFromOutfitId,
+}
+end)()
 
 local follower = nil
 local applyingFollower = false
@@ -5822,6 +5832,7 @@ end
 
 local remoteClone = makeRemoteCloneManager()
 
+local cupStore = (function()
 local function SaveAvatarDataWithName(name, data)
     if not data then return false end
     data.savedName = name
@@ -5924,6 +5935,15 @@ local function LoadAvatarByName(name)
         saveSaves()
     end
 end
+
+return {
+    SaveData = SaveAvatarDataWithName,
+    Save = SaveAvatarWithName,
+    Delete = DeleteAvatar,
+    Update = UpdateAvatar,
+    Load = LoadAvatarByName,
+}
+end)()
 
 local function cupSetupSync()
     local SYNC_FOLDER_NAME = "CupcakeBetaSyncV1"
@@ -9735,7 +9755,7 @@ local function makeGui()
         cardButton.ZIndex = 2
         cardButton.Parent = card
         cardButton.MouseButton1Click:Connect(function()
-            LoadAvatarByName(name)
+            cupStore.Load(name)
         end)
 
         return card
@@ -10207,12 +10227,12 @@ local function makeGui()
         local char = plr.Character
         local saved = false
         if char then
-            saved = SaveAvatarWithName(name, char)
+            saved = cupStore.Save(name, char)
         end
         if not saved and plr.UserId and plr.UserId > 0 then
             local data = cupCaptureAvatarForUserId(plr.UserId, 12)
             if data then
-                saved = SaveAvatarDataWithName(name, data)
+                saved = cupStore.SaveData(name, data)
             end
         end
         if saved then
@@ -10252,19 +10272,19 @@ local function makeGui()
             pcall(function() outfitId = plr.outfitId end)
             local saved = false
             if plrData then
-                saved = SaveAvatarDataWithName(name, plrData)
+                saved = cupStore.SaveData(name, plrData)
             elseif char then
-                saved = SaveAvatarWithName(name, char, true)
+                saved = cupStore.Save(name, char, true)
             end
             if not saved and outfitId then
-                local data = cupCaptureAvatarFromOutfitId(outfitId, 12)
+                local data = cupHttp.CaptureOutfit(outfitId, 12)
                 if data then
-                    saved = SaveAvatarDataWithName(name, data)
+                    saved = cupStore.SaveData(name, data)
                 end
             elseif not saved and userId and userId > 0 then
                 local data = cupCaptureAvatarForUserId(userId, 12)
                 if data then
-                    saved = SaveAvatarDataWithName(name, data)
+                    saved = cupStore.SaveData(name, data)
                 end
             end
             if saved then done = done + 1 end
@@ -10522,7 +10542,7 @@ local function makeGui()
 
         task.spawn(function()
             -- Accept a numeric ID, a profile URL, or a username.
-            local userId = cupResolveUserId(typed)
+            local userId = cupHttp.ResolveUserId(typed)
             if token ~= copyIdToken then return end
             if not userId then
                 copyIdLoading = false
@@ -10597,7 +10617,7 @@ local function makeGui()
 
             task.spawn(function()
                 -- Fails quietly if the executor cannot reach the avatar API.
-                local outfits = cupFetchUserOutfits(userId)
+                local outfits = cupHttp.FetchUserOutfits(userId)
                 if token ~= copyIdToken then return end
                 copyIdOutfits = {}
                 copyIdOutfitsError = outfits == nil
@@ -10852,7 +10872,7 @@ local function makeGui()
             modalInput:CaptureFocus()
             return
         end
-        if SaveAvatarWithName(name) then
+        if cupStore.Save(name) then
             refreshGrid()
             closeModal()
         end
@@ -11007,7 +11027,7 @@ local function makeGui()
             if not optionsMenuTarget then return end
             local target = optionsMenuTarget
             closeOptionsMenu(true)
-            if UpdateAvatar(target) then
+            if cupStore.Update(target) then
                 refreshGrid()
                 showToast("Updated " .. target)
             else
@@ -11047,7 +11067,7 @@ local function makeGui()
             resetDeleteConfirm()
             closeOptionsMenu(true)
             local deletedName = optionsMenuTarget
-            DeleteAvatar(deletedName)
+            cupStore.Delete(deletedName)
             if settings.autoloadR15 == deletedName or settings.autoloadR6 == deletedName then
                 if settings.autoloadR15 == deletedName then settings.autoloadR15 = "" end
                 if settings.autoloadR6 == deletedName then settings.autoloadR6 = "" end
