@@ -360,12 +360,48 @@ local function cupHsv(h, s, v)
     return Color3.fromHSV((h % 1 + 1) % 1, math.clamp(s, 0, 1), math.clamp(v, 0, 1))
 end
 
-local function cupPaletteFromColors(avg, accent)
+local function cupPaletteFromColors(avg, accent, dark)
     if typeof(avg) ~= "Color3" then return nil end
     if typeof(accent) ~= "Color3" then accent = avg end
     local h, s, v = accent:ToHSV()
     local neutral = s < 0.05
     if neutral then s = 0 end
+
+    if dark then
+        local function tinted(sat, val)
+            return cupHsv(h, math.min(s * sat, 0.40), val)
+        end
+        local primaryS = neutral and 0 or math.clamp(s, 0.46, 0.82)
+        local primaryV = neutral and 0.90 or math.clamp(math.max(v, 0.5) + 0.20, 0.72, 0.90)
+
+        return {
+            Background       = tinted(0.18, 0.100),
+            Surface          = tinted(0.15, 0.135),
+            SurfaceHigh      = tinted(0.22, 0.180),
+            SurfaceHighest   = tinted(0.28, 0.240),
+            Primary          = cupHsv(h, primaryS, primaryV),
+            PrimaryHover     = cupHsv(h, primaryS, math.min(primaryV + 0.06, 0.98)),
+            Accent           = cupHsv(h, math.min(primaryS + 0.06, 0.92), math.min(primaryV + 0.04, 0.96)),
+            OnPrimary        = tinted(0.20, 0.10),
+            OnSurface        = tinted(0.10, 0.94),
+            OnSurfaceVariant = tinted(0.16, 0.74),
+            OnSurfaceFaint   = tinted(0.20, 0.56),
+            GlassLine        = tinted(0.26, 0.32),
+            GlassTint        = tinted(0.16, 0.12),
+            GlassGradientTop = tinted(0.16, 0.20),
+            GlassGradientBot = tinted(0.20, 0.10),
+            OutlineVariant   = tinted(0.26, 0.32),
+            Backdrop         = tinted(0.35, 0.04),
+            BackdropTop      = tinted(0.30, 0.13),
+            BackdropBot      = tinted(0.40, 0.03),
+            Error            = Color3.fromRGB(255, 146, 136),
+            ErrorContainer   = Color3.fromRGB(86, 34, 36),
+            Success          = Color3.fromRGB(142, 220, 154),
+            Petal            = neutral and cupHsv(h, 0, 0.34) or cupHsv(h, math.clamp(math.max(s, 0.20), 0, 0.46), 0.40),
+            PreviewShadow    = tinted(0.25, 0.03),
+            PreviewAmbient   = tinted(0.20, 0.62),
+        }
+    end
 
     local primaryS = neutral and 0 or math.clamp(s, 0.44, 0.78)
     local primaryV = math.clamp(v, 0.46, 0.62)
@@ -393,6 +429,9 @@ local function cupPaletteFromColors(avg, accent)
         Backdrop         = tinted(0.55, 0.22),
         BackdropTop      = tinted(0.48, 0.29),
         BackdropBot      = tinted(0.60, 0.15),
+        Error            = Color3.fromRGB(214, 83, 79),
+        ErrorContainer   = Color3.fromRGB(251, 224, 222),
+        Success          = Color3.fromRGB(111, 191, 115),
         Petal            = neutral and cupHsv(h, 0, 0.93) or cupHsv(h, math.clamp(math.max(s, 0.22), 0, 0.55), 0.93),
         PreviewShadow    = tinted(0.34, 0.70),
         PreviewAmbient   = tinted(0.16, 0.92),
@@ -459,7 +498,10 @@ local function cupPaletteFromAsset(asset)
 
         local avg = Color3.fromRGB(tr / tn, tg / tn, tb / tn)
         local accent = aw > 0 and Color3.fromRGB(ar / aw, ag / aw, ab / aw) or avg
-        return cupPaletteFromColors(avg, accent)
+        -- Pick a light or dark Material-style theme from the picture's overall
+        -- brightness so a dark photo does not get a glaring white UI.
+        local luma = 0.2126 * avg.R + 0.7152 * avg.G + 0.0722 * avg.B
+        return cupPaletteFromColors(avg, accent, luma < 0.50)
     end)
 
     if ok and type(palette) == "table" then
@@ -471,6 +513,11 @@ end
 
 local function cupApplyPalette(palette)
     if type(palette) ~= "table" then return false end
+    -- Start from the default theme so a dark build cannot leave dark surfaces
+    -- behind when switching back to a light background.
+    for key, value in pairs(cupcakeDefaultTheme) do
+        M3[key] = value
+    end
     for key, value in pairs(palette) do
         if cupcakeDefaultTheme[key] ~= nil and typeof(value) == "Color3" then
             M3[key] = value
@@ -1258,6 +1305,12 @@ local function cupSavedFaceTexture(data)
             end
         end
     end
+    -- Some avatars (especially ones built from a HumanoidDescription) keep the
+    -- face only in description.Face, not as a captured Head decal.
+    if type(data.description) == "table" then
+        local descFace = cupFaceTextureValue(data.description.Face)
+        if descFace then return descFace end
+    end
     return nil
 end
 
@@ -1773,8 +1826,19 @@ local BODY_COLOR_GROUPS = {
     RightLegColor = {"Right Leg", "RightUpperLeg", "RightLowerLeg", "RightFoot"},
 }
 
+local function cupFitRigIsR6(fitData)
+    if type(fitData) ~= "table" then return false end
+    return tostring(fitData.rigType or ""):find("R6") ~= nil
+end
+
 local function resolveBodyColor(avatarData, colorKey)
     if type(avatarData) ~= "table" then return nil end
+    if type(avatarData.meshColors) == "table" then
+        local meshColor = avatarData.meshColors[colorKey]
+        if type(meshColor) == "table" and meshColor[1] and meshColor[2] and meshColor[3] then
+            return Color3.new(meshColor[1], meshColor[2], meshColor[3])
+        end
+    end
     if type(avatarData.parts) == "table" then
         for _, partName in ipairs(BODY_COLOR_GROUPS[colorKey]) do
             local pdata = avatarData.parts[partName]
@@ -2212,12 +2276,126 @@ local function cupR6ApplyBodyFromDescription(character, humanoid, data)
     return applied, convertedAccessories
 end
 
-local function buildPreviewRig(data, forceR15, deferFreeze)
-    local sourceIsR6 = tostring(data.rigType or ""):find("R6") ~= nil
+local cupR6MeshBodyColors = (function()
+    local cache = {}
+    local keys = {
+        Head = "HeadColor",
+        Torso = "TorsoColor",
+        LeftArm = "LeftArmColor",
+        RightArm = "RightArmColor",
+        LeftLeg = "LeftLegColor",
+        RightLeg = "RightLegColor",
+    }
+
+    local function averageTextureColor(texture)
+        if type(texture) ~= "string" or texture == "" then return nil end
+        local cached = cache[texture]
+        if cached ~= nil then return cached or nil end
+
+        local ok, color = pcall(function()
+            local AssetService = game:GetService("AssetService")
+            if not AssetService then return nil end
+            local asset = texture
+            if asset:match("^%d+$") then asset = "rbxassetid://" .. asset end
+            local src = nil
+            local okUri, uriImage = pcall(function()
+                return AssetService:CreateEditableImageAsync(Content.fromUri(asset))
+            end)
+            if okUri then src = uriImage end
+            if not src then
+                local id = asset:match("rbxassetid://(%d+)") or asset:match("^(%d+)$")
+                if id then
+                    local okId, idImage = pcall(function()
+                        return AssetService:CreateEditableImageAsync(Content.fromAssetId(tonumber(id)))
+                    end)
+                    if okId then src = idImage end
+                end
+            end
+            if not src then return nil end
+            local sw, sh = src.Size.X, src.Size.Y
+            if sw < 1 or sh < 1 then
+                src:Destroy()
+                return nil
+            end
+            local side = 16
+            local small = AssetService:CreateEditableImage({Size = Vector2.new(side, side)})
+            small:DrawImageTransformed(Vector2.zero, Vector2.new(side / sw, side / sh), 0, src, {
+                CombineType = Enum.ImageCombineType.Overwrite,
+                PivotPoint = Vector2.zero,
+            })
+            src:Destroy()
+            local pixels = small:ReadPixelsBuffer(Vector2.zero, small.Size)
+            small:Destroy()
+            local tr, tg, tb, tn = 0, 0, 0, 0
+            for i = 0, side * side - 1 do
+                local o = i * 4
+                local r = buffer.readu8(pixels, o)
+                local g = buffer.readu8(pixels, o + 1)
+                local b = buffer.readu8(pixels, o + 2)
+                local a = buffer.readu8(pixels, o + 3)
+                if a >= 128 then
+                    tr, tg, tb, tn = tr + r, tg + g, tb + b, tn + 1
+                end
+            end
+            if tn == 0 then return nil end
+            return Color3.fromRGB(tr / tn, tg / tn, tb / tn)
+        end)
+
+        if ok and typeof(color) == "Color3" then
+            cache[texture] = color
+            return color
+        end
+        cache[texture] = false
+        return nil
+    end
+
+    local function textureColor(mesh)
+        local best, bestScore = nil, -1
+        for _, texture in ipairs({mesh.BaseTextureId, mesh.OverlayTextureId}) do
+            local color = averageTextureColor(texture)
+            if color then
+                local _, saturation, value = color:ToHSV()
+                local score = saturation * value
+                if score > bestScore then
+                    best, bestScore = color, score
+                end
+            end
+        end
+        return best
+    end
+
+    return function(data)
+        if type(data) ~= "table" or type(data.characterMeshes) ~= "table" then return nil end
+        local colors = {}
+        for _, mesh in ipairs(data.characterMeshes) do
+            local bodyPart = tostring(mesh.BodyPart or ""):match("([%w]+)$")
+            local key = bodyPart and keys[bodyPart]
+            if key then
+                -- Only fill parts whose saved body colour is basically white.
+                -- That avoids overriding colours that were already captured right.
+                local current = resolveBodyColor(data, key)
+                local needsColor = true
+                if current then
+                    local luma = 0.2126 * current.R + 0.7152 * current.G + 0.0722 * current.B
+                    needsColor = luma >= 0.90
+                end
+                if needsColor then
+                    local color = textureColor(mesh)
+                    if color then colors[key] = {color.R, color.G, color.B} end
+                end
+            end
+        end
+        if next(colors) == nil then return nil end
+        return colors
+    end
+end)()
+
+local function buildPreviewRig(data, forceR15, deferFreeze, forceR6)
+    local sourceIsR6 = cupFitRigIsR6(data)
     if sourceIsR6 and data.description then
         data.description.accessories = {}
     end
-    local wantsR6 = (not forceR15) and sourceIsR6
+    local wantsR6 = forceR6 or ((not forceR15) and sourceIsR6)
     local desc = buildDescriptionInstance(data.description, (not wantsR6) and data.scales or nil)
     local rigType = wantsR6 and Enum.HumanoidRigType.R6 or Enum.HumanoidRigType.R15
     local ok, model = pcall(function()
@@ -2228,7 +2406,25 @@ local function buildPreviewRig(data, forceR15, deferFreeze)
     local humanoid = model:FindFirstChildOfClass("Humanoid")
     if not humanoid then model:Destroy() return nil end
     local isR6 = (humanoid.RigType == Enum.HumanoidRigType.R6)
-    applyBodyColors(model, data)
+    local colorData = data
+    local sampledMeshColors = false
+    if isR6 then
+        -- R6 skins are usually CharacterMesh textures (Patrick, packages...).
+        -- Without these the preview renders the default white blocky body.
+        pcall(cupR6ApplyCharacterMeshes, model, data.characterMeshes)
+        if type(data.meshColors) ~= "table" and type(data.characterMeshes) == "table" then
+            -- Some older saved fits only kept white part colours. Sample the
+            -- package texture so the body tint matches the in-game skin.
+            local sampled = cupR6MeshBodyColors(data)
+            if sampled then
+                colorData = {}
+                for key, value in pairs(data) do colorData[key] = value end
+                colorData.meshColors = sampled
+                sampledMeshColors = true
+            end
+        end
+    end
+    applyBodyColors(model, colorData)
 
     if not isR6 and type(data.scales) == "table" then
         for scaleName, value in pairs(data.scales) do
@@ -2242,7 +2438,7 @@ local function buildPreviewRig(data, forceR15, deferFreeze)
         pcall(function() humanoid.AutomaticScalingEnabled = false end)
     end
 
-    if not isR6 and not sourceIsR6 and data.parts then
+    if data.parts and ((not isR6 and not sourceIsR6) or (isR6 and sourceIsR6)) then
         for partName, pdata in pairs(data.parts) do
             local existing = model:FindFirstChild(partName)
             if existing and existing:IsA("BasePart") then
@@ -2259,7 +2455,9 @@ local function buildPreviewRig(data, forceR15, deferFreeze)
                 if pdata.Size then
                     cupHoldSize(existing, vec3(pdata.Size), 1)
                 end
-                if pdata.Color then pcall(function() existing.Color = deserializeColor(pdata.Color) end) end
+                if pdata.Color and not (isR6 and sampledMeshColors) then
+                    pcall(function() existing.Color = deserializeColor(pdata.Color) end)
+                end
                 if pdata.Material then pcall(function() local m = cupEnum(Enum.Material, pdata.Material); if m then existing.Material = m end end) end
                 if pdata.Transparency ~= nil then existing.Transparency = pdata.Transparency end
                 if pdata.Reflectance ~= nil then existing.Reflectance = pdata.Reflectance end
@@ -2516,7 +2714,21 @@ local function buildFitPreviewTemplate(data)
         previewData.description = desc
     end
 
-    local ok, model = pcall(buildPreviewRig, previewData, true, true)
+    -- Older R6 fits only stored white part colours; the actual skin tone lives
+    -- in the CharacterMesh texture. Sample it once so both the preview rig and
+    -- the BodyColors pass below use the same tint.
+    if type(previewData.meshColors) ~= "table"
+        and type(previewData.characterMeshes) == "table"
+        and cupFitRigIsR6(previewData) then
+        local sampled = cupR6MeshBodyColors(previewData)
+        if sampled and previewData ~= data then
+            previewData.meshColors = sampled
+        end
+    end
+
+    -- Render the rig the fit will actually use. R6 skins rely on their
+    -- CharacterMesh/package textures, which an R15 preview cannot display.
+    local ok, model = pcall(buildPreviewRig, previewData, false, true)
     if (not ok or not model) and type(previewData.description) == "table"
         and type(previewData.description.accessories) == "table" then
 
@@ -2526,7 +2738,7 @@ local function buildFitPreviewTemplate(data)
         for key, value in pairs(previewData.description) do retryDesc[key] = value end
         retryDesc.accessories = {}
         retryData.description = retryDesc
-        ok, model = pcall(buildPreviewRig, retryData, true, true)
+        ok, model = pcall(buildPreviewRig, retryData, false, true)
     end
     if not ok or not model then
         return nil
@@ -2558,11 +2770,27 @@ local function buildFitPreviewTemplate(data)
 
                     d.Transparency = 0
                     d.LocalTransparencyModifier = 0
+                    local pdata = type(data.parts) == "table" and data.parts[d.Name] or nil
                     if d:IsA("MeshPart") then
-                        d.TextureID = ""
+                        local keepTexture = type(pdata) == "table"
+                            and pdata._class == "MeshPart"
+                            and type(pdata.TextureID) == "string"
+                            and pdata.TextureID ~= ""
+                        if not keepTexture then d.TextureID = "" end
                     end
-                    for _, child in ipairs(d:GetChildren()) do
-                        if child:IsA("SurfaceAppearance") then child:Destroy() end
+                    local keepSurface = false
+                    if type(pdata) == "table" and type(pdata.children) == "table" then
+                        for _, cdata in ipairs(pdata.children) do
+                            if cdata._class == "SurfaceAppearance" then
+                                keepSurface = true
+                                break
+                            end
+                        end
+                    end
+                    if not keepSurface then
+                        for _, child in ipairs(d:GetChildren()) do
+                            if child:IsA("SurfaceAppearance") then child:Destroy() end
+                        end
                     end
                 end)
             end
@@ -2572,7 +2800,7 @@ local function buildFitPreviewTemplate(data)
     local bodyColors = model:FindFirstChildOfClass("BodyColors")
     if bodyColors then
         for colorKey in pairs(BODY_COLOR_GROUPS) do
-            local color = resolveBodyColor(data, colorKey)
+            local color = resolveBodyColor(previewData, colorKey)
             if color then
                 pcall(function() bodyColors[colorKey .. "3"] = color end)
             end
@@ -2941,6 +3169,52 @@ local function loadAccessoryById(assetId)
     return nil
 end
 
+-- HumanoidDescriptions store the equipped animation pack. Models made from a
+-- description do not always expose those ids in their Animate script, so fill
+-- any missing standard paths from the description itself.
+local cupMergeDescriptionAnimations
+do
+    local DESC_ANIMATION_PATHS = {
+        {prop = "IdleAnimation", paths = {"idle/Animation1"}},
+        {prop = "WalkAnimation", paths = {"walk/WalkAnim"}},
+        {prop = "RunAnimation", paths = {"run/RunAnim"}},
+        {prop = "JumpAnimation", paths = {"jump/JumpAnim"}},
+        {prop = "FallAnimation", paths = {"fall/FallAnim"}},
+        {prop = "ClimbAnimation", paths = {"climb/ClimbAnim"}},
+        {prop = "SwimAnimation", paths = {"swim/Swim"}},
+    }
+
+    local function animationIdValue(value)
+        if type(value) == "string" and value ~= "" then return value end
+        if type(value) == "number" and value > 0 then return "rbxassetid://" .. tostring(math.floor(value)) end
+        return nil
+    end
+
+    cupMergeDescriptionAnimations = function(data)
+        if type(data) ~= "table" then return data end
+        local desc = type(data.description) == "table" and data.description or nil
+        if not desc then return data end
+        local derived = {}
+        for _, entry in ipairs(DESC_ANIMATION_PATHS) do
+            local id = animationIdValue(desc[entry.prop])
+            if id then
+                for _, path in ipairs(entry.paths) do
+                    derived[path] = id
+                end
+            end
+        end
+        if next(derived) == nil then return data end
+        if type(data.animations) ~= "table" then data.animations = {} end
+        for path, id in pairs(derived) do
+            local current = data.animations[path]
+            if type(current) ~= "string" or current == "" then
+                data.animations[path] = id
+            end
+        end
+        return data
+    end
+end
+
 local function CaptureAvatarData(targetChar)
     local char = targetChar or player.Character
     if not char then return nil end
@@ -3121,6 +3395,8 @@ local function CaptureAvatarData(targetChar)
     data.walkSpeed = humanoid.WalkSpeed
     data.jumpPower = humanoid.JumpPower
 
+    cupMergeDescriptionAnimations(data)
+
     return data
 end
 
@@ -3191,6 +3467,311 @@ local function cupCaptureAvatarForUserId(userId, timeout)
     end
     if model then pcall(function() model:Destroy() end) end
     if desc then pcall(function() desc:Destroy() end) end
+    return data
+end
+
+-- Executor-friendly HTTP used for the public avatar web API. The script is
+-- normally loaded through game:HttpGet, so that path is tried first.
+local cupResolvedUserIds = {}
+local cupOutfitCache = {}
+
+local function cupJsonDecode(body)
+    if type(body) ~= "string" or body == "" then return nil end
+    local ok, decoded = pcall(function() return HttpService:JSONDecode(body) end)
+    if ok then return decoded end
+    return nil
+end
+
+local function cupUrlEncode(value)
+    return tostring(value):gsub("([^%w%-%._~])", function(char)
+        return string.format("%%%02X", string.byte(char))
+    end)
+end
+
+local function cupHttpRequest(method, url, body, contentType)
+    if type(url) ~= "string" or url == "" then return nil end
+    method = tostring(method or "GET"):upper()
+
+    if method == "GET" then
+        local ok, response = pcall(function() return game:HttpGet(url) end)
+        if ok and type(response) == "string" and response ~= "" then return response end
+    else
+        local post = nil
+        pcall(function() post = game.HttpPost end)
+        if type(post) == "function" then
+            local ok, response = pcall(post, url, body or "", contentType or "application/json")
+            if ok and type(response) == "string" and response ~= "" then return response end
+        end
+    end
+
+    local genv = (getgenv and getgenv()) or _G or {}
+    local candidates = {}
+    local function addCandidate(fn)
+        if type(fn) == "function" then table.insert(candidates, fn) end
+    end
+    addCandidate(rawget(genv, "request"))
+    addCandidate(rawget(genv, "http_request"))
+    addCandidate(type(syn) == "table" and syn.request or nil)
+    addCandidate(type(http) == "table" and http.request or nil)
+    addCandidate(type(http) == "function" and http or nil)
+    for _, fn in ipairs(candidates) do
+        local options = {Url = url, Method = method}
+        if body ~= nil then options.Body = body end
+        if contentType then options.Headers = {["Content-Type"] = contentType} end
+        local sent, response = pcall(fn, options)
+        if sent then
+            if type(response) == "string" and response ~= "" then
+                return response
+            elseif type(response) == "table" then
+                local out = response.Body or response.body or response.response
+                if type(out) == "string" and out ~= "" then return out end
+            end
+        end
+    end
+
+    local hs = game:GetService("HttpService")
+    if method == "GET" then
+        local fallbackOk, fallbackBody = pcall(function() return hs:GetAsync(url) end)
+        if fallbackOk and type(fallbackBody) == "string" and fallbackBody ~= "" then
+            return fallbackBody
+        end
+    else
+        local fallbackOk, fallbackBody = pcall(function()
+            return hs:PostAsync(url, body or "", Enum.HttpContentType.ApplicationJson)
+        end)
+        if fallbackOk and type(fallbackBody) == "string" and fallbackBody ~= "" then
+            return fallbackBody
+        end
+    end
+    return nil
+end
+
+local function cupHttpGet(url)
+    return cupHttpRequest("GET", url)
+end
+
+local function cupResolveUserId(input)
+    local text = tostring(input or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("^@", "")
+    if text == "" then return nil end
+
+    local fromUrl = text:match("users/(%d+)")
+    local asId = tonumber(fromUrl or text)
+    if asId and asId > 0 and asId <= 1e15 then return asId end
+
+    -- Tolerate IDs copied with thousands separators/spaces.
+    if text:match("^[%d,%s]+$") then
+        local cleaned = tonumber(text:gsub("[^%d]", ""))
+        if cleaned and cleaned > 0 and cleaned <= 1e15 then return cleaned end
+    end
+
+    local cacheKey = text:lower()
+    if cupResolvedUserIds[cacheKey] then return cupResolvedUserIds[cacheKey] end
+
+    local safe = text:gsub("[^%w_]", "")
+
+    local function tryEngine()
+        local ok, resolved = pcall(function()
+            return Players:GetUserIdFromNameAsync(text)
+        end)
+        local id = ok and tonumber(resolved) or nil
+        if id and id > 0 then return id end
+        return nil
+    end
+
+    local function tryOldApi()
+        if safe == "" then return nil end
+        local decoded = cupJsonDecode(
+            cupHttpGet("https://api.roblox.com/users/get-by-username?username=" .. safe))
+        if type(decoded) == "table" then
+            local id = tonumber(decoded.Id or decoded.id or decoded.UserId)
+            if id and id > 0 then return id end
+        end
+        return nil
+    end
+
+    local function tryUsersApi(host)
+        if safe == "" then return nil end
+        local payload = nil
+        pcall(function()
+            payload = HttpService:JSONEncode({usernames = {text}, excludeBannedUsers = false})
+        end)
+        if not payload then return nil end
+        local body = cupHttpRequest("POST", "https://" .. (host or "users.roblox.com") .. "/v1/usernames/users",
+            payload, "application/json")
+        local decoded = cupJsonDecode(body)
+        if type(decoded) == "table" and type(decoded.data) == "table"
+            and type(decoded.data[1]) == "table" then
+            local id = tonumber(decoded.data[1].id)
+            if id and id > 0 then return id end
+        end
+        return nil
+    end
+
+    local function tryProfileHtml()
+        if safe == "" then return nil end
+        local html = cupHttpGet("https://www.roblox.com/users/profile?username=" .. cupUrlEncode(text))
+        if type(html) == "string" then
+            local id = tonumber(html:match("users/(%d+)/profile"))
+            if not id then id = tonumber(html:match('"userId":(%d+)')) end
+            if id and id > 0 then return id end
+        end
+        return nil
+    end
+
+    local function trySearchApi(host)
+        if safe == "" then return nil end
+        local decoded = cupJsonDecode(
+            cupHttpGet("https://" .. (host or "users.roblox.com") .. "/v1/users/search?keyword=" .. cupUrlEncode(text) .. "&limit=10"))
+        if type(decoded) == "table" and type(decoded.data) == "table" then
+            local wanted = text:lower()
+            local displayId, displayCount = nil, 0
+            for _, item in ipairs(decoded.data) do
+                if type(item) == "table" then
+                    if tostring(item.name or ""):lower() == wanted then
+                        local id = tonumber(item.id)
+                        if id and id > 0 then return id end
+                    end
+                    if tostring(item.displayName or ""):lower() == wanted then
+                        local id = tonumber(item.id)
+                        if id and id > 0 then
+                            displayId = id
+                            displayCount = displayCount + 1
+                        end
+                    end
+                end
+            end
+            -- Only trust a display-name match when it is unambiguous.
+            if displayId and displayCount == 1 then return displayId end
+        end
+        return nil
+    end
+
+    local id = tryEngine()
+    if id then
+        cupResolvedUserIds[cacheKey] = id
+        return id
+    end
+
+    -- Username lookups are rate-limited now and then; try a few different
+    -- routes with a short backoff instead of failing on the first 429.
+    for attempt = 1, 5 do
+        if attempt == 1 then
+            id = tryOldApi() or tryUsersApi()
+        elseif attempt == 2 then
+            id = tryUsersApi() or tryUsersApi("users.roproxy.com") or trySearchApi()
+        elseif attempt == 3 then
+            id = tryEngine() or trySearchApi() or trySearchApi("users.roproxy.com")
+        elseif attempt == 4 then
+            id = tryProfileHtml() or tryUsersApi("users.roproxy.com")
+        else
+            id = trySearchApi("users.roproxy.com") or tryProfileHtml() or tryUsersApi()
+        end
+        if id then
+            cupResolvedUserIds[cacheKey] = id
+            return id
+        end
+        task.wait(0.35 * attempt)
+    end
+    return nil
+end
+
+local function cupParseOutfits(decoded)
+    if type(decoded) ~= "table" then return nil end
+    local list = decoded.data or decoded.outfits
+    if type(list) ~= "table" then return nil end
+    local outfits = {}
+    for _, item in ipairs(list) do
+        if type(item) == "table" then
+            local outfitId = tonumber(item.id or item.outfitId)
+            -- Ignore non-avatar outfit types (dynamic heads, shoes, etc.)
+            -- when the API labels them; missing type means a normal outfit.
+            local outfitType = item.outfitType
+            local isAvatarOutfit = type(outfitType) ~= "string" or outfitType:lower() == "avatar"
+            if outfitId and outfitId > 0 and isAvatarOutfit then
+                table.insert(outfits, {
+                    id = outfitId,
+                    name = tostring(item.name or ("Outfit " .. outfitId)),
+                })
+            end
+        end
+    end
+    return outfits
+end
+
+local function cupFetchUserOutfits(userId)
+    local id = tonumber(userId)
+    if not id or id <= 0 then return nil end
+
+    local cached = cupOutfitCache[id]
+    if cached and (os.time() - cached.time) < 15 then
+        return cached.outfits
+    end
+
+    local urls = {
+        "https://avatar.roblox.com/v1/users/" .. tostring(id) .. "/outfits?itemsPerPage=50&page=1",
+        "https://avatar.roblox.com/v2/avatar/users/" .. tostring(id) .. "/outfits?itemsPerPage=50&page=1",
+        "https://avatar.roproxy.com/v1/users/" .. tostring(id) .. "/outfits?itemsPerPage=50&page=1",
+        "https://avatar.roproxy.com/v2/avatar/users/" .. tostring(id) .. "/outfits?itemsPerPage=50&page=1",
+    }
+    for attempt = 1, #urls do
+        local outfits = cupParseOutfits(cupJsonDecode(cupHttpGet(urls[attempt])))
+        if outfits then
+            if #outfits > 0 then
+                cupOutfitCache[id] = {outfits = outfits, time = os.time()}
+            end
+            return outfits
+        end
+        task.wait(0.3 * attempt)
+    end
+
+    -- One slower retry for transient 429s.
+    task.wait(0.8)
+    for _, url in ipairs({urls[1], urls[3]}) do
+        local outfits = cupParseOutfits(cupJsonDecode(cupHttpGet(url)))
+        if outfits then
+            if #outfits > 0 then
+                cupOutfitCache[id] = {outfits = outfits, time = os.time()}
+            end
+            return outfits
+        end
+    end
+    return nil
+end
+
+local function cupCaptureAvatarFromOutfitId(outfitId, timeout)
+    local id = tonumber(outfitId)
+    if not id or id <= 0 then return nil end
+
+    local fetched
+    local ok, desc = pcall(function()
+        return Players:GetHumanoidDescriptionFromOutfitIdAsync(id)
+    end)
+    if ok and desc then
+        fetched = desc
+    else
+        ok, desc = pcall(function()
+            return Players:GetHumanoidDescriptionFromOutfitId(id)
+        end)
+        if ok and desc then fetched = desc end
+    end
+    if not fetched then return nil end
+
+    local data = nil
+    for _, rigType in ipairs({Enum.HumanoidRigType.R15, Enum.HumanoidRigType.R6}) do
+        local model = cupCreateModelFromDescription(fetched, timeout or 12, rigType)
+        if model then
+            task.wait()
+            task.wait()
+            local captureOk, captured = pcall(CaptureAvatarData, model)
+            pcall(function() model:Destroy() end)
+            if captureOk and type(captured) == "table" then
+                data = captured
+                break
+            end
+        end
+        if scriptUnloaded then break end
+    end
+    pcall(function() fetched:Destroy() end)
     return data
 end
 
@@ -3430,7 +4011,16 @@ local function applyFollower(char, humanoid, data)
     local oldFollower = runtime:FindFirstChild("CupcakeFollower")
     if oldFollower then pcall(function() oldFollower:Destroy() end) end
 
-    local built, model = pcall(buildPreviewRig, data, true)
+    local followerData = data
+    if cupFitRigIsR6(data) then
+        local meshColors = cupR6MeshBodyColors(data)
+        if meshColors then
+            followerData = {}
+            for key, value in pairs(data) do followerData[key] = value end
+            followerData.meshColors = meshColors
+        end
+    end
+    local built, model = pcall(buildPreviewRig, followerData, true)
     if not built or not model then
         applyingFollower = false
         return false
@@ -3643,13 +4233,15 @@ local function applyFollower(char, humanoid, data)
         end
     end
 
+    cupMergeDescriptionAnimations(data)
+
     local state = {
         char = char, model = model, root = cloneRoot, realRoot = realRoot,
         dropOffset = dropOffset, links = links, humanoid = cloneHum,
         parts = decoyParts, decoyFeet = decoyFeet, realFeet = realFeet,
         head = head, visibleParts = visibleParts, visibleDecals = visibleDecals,
         realHumanoid = humanoid, animate = char:FindFirstChild("Animate"),
-        savedAnims = ((not tostring(data.rigType or ""):find("R6")) and type(data.animations) == "table" and next(data.animations) ~= nil)
+        savedAnims = ((not cupFitRigIsR6(data)) and type(data.animations) == "table" and next(data.animations) ~= nil)
             and data.animations or nil,
         decoyAnimator = cloneHum and cloneHum:FindFirstChildOfClass("Animator") or nil,
         animTracks = {}, animActive = false, animPaths = setmetatable({}, {__mode = "k"}),
@@ -4055,7 +4647,7 @@ local function LoadAvatarFromData(data, targetChar, remote)
         cupBumpSizeEpoch()
     end
 
-    local sourceIsR6 = tostring(data.rigType or ""):find("R6") ~= nil
+    local sourceIsR6 = cupFitRigIsR6(data)
     if sourceIsR6 and data.description then
         data.description.accessories = {}
     elseif data.description and data.description.accessories then
@@ -4641,7 +5233,12 @@ local function makeRemoteCloneManager()
             }
         end
 
-        local savedAnims = (type(data.animations) == "table" and next(data.animations) ~= nil) and data.animations or nil
+        cupMergeDescriptionAnimations(data)
+        local savedAnims = nil
+        if not cupFitRigIsR6(data)
+            and type(data.animations) == "table" and next(data.animations) ~= nil then
+            savedAnims = data.animations
+        end
         local animMap = type(data.animationMap) == "table" and data.animationMap or nil
         local sourceAnimate = char:FindFirstChild("Animate")
         local animPathById = {}
@@ -4655,7 +5252,16 @@ local function makeRemoteCloneManager()
                 end
             end
         end
-        local built, model = pcall(buildPreviewRig, data, true)
+        local cloneData = data
+        if cupFitRigIsR6(data) then
+            local meshColors = cupR6MeshBodyColors(data)
+            if meshColors then
+                cloneData = {}
+                for key, value in pairs(data) do cloneData[key] = value end
+                cloneData.meshColors = meshColors
+            end
+        end
+        local built, model = pcall(buildPreviewRig, cloneData, true)
         if not built or not model then return false end
         local cloneHum = model:FindFirstChildOfClass("Humanoid")
         local cloneRoot = model:FindFirstChild("HumanoidRootPart")
@@ -5018,7 +5624,15 @@ local function makeRemoteCloneManager()
                         end
                     end
                     if entry then
-                        active = active + 1
+                        local valid = false
+                        pcall(function()
+                            valid = entry.track.IsPlaying
+                                and entry.track.Length > 0
+                                and entry.track.WeightCurrent > 0.001
+                        end)
+                        if valid then
+                            active = active + 1
+                        end
                         local weight = realTrack.WeightCurrent
                         pcall(function()
                             if not entry.track.IsPlaying then
@@ -5120,7 +5734,7 @@ local function makeRemoteCloneManager()
                             if p.Anchored then p.Anchored = false end
                         elseif p == state.root then
                             if not p.Anchored then p.Anchored = true end
-                        elseif state.savedAnims and state.decoyAnimator then
+                        elseif state.animActive and state.decoyAnimator then
                             if p.Anchored then p.Anchored = false end
                         elseif not p.Anchored then
                             p.Anchored = true
@@ -5279,20 +5893,15 @@ end
 local function UpdateAvatar(name)
     local existing = savedAvatars[name]
     if not existing then return false end
-    if lastAppliedAvatarData ~= existing then
-        lastAppliedAvatarData = existing
-        local ok = pcall(LoadAvatarFromData, existing)
-        if not ok then
-            lastAppliedAvatarData = nil
-            return false
-        end
-        task.wait(0.1)
-    end
     local data = CaptureLoadedAvatarData()
     if not data then return false end
     if (not data.animations or next(data.animations) == nil) and existing.animations then
         data.animations = existing.animations
     end
+    if data.previewColors == nil and existing.previewColors ~= nil then
+        data.previewColors = existing.previewColors
+    end
+    -- Updating means "replace this fit with what I am wearing now".
     data.savedName = name
     data.savedTime = formatTime()
     savedAvatars[name] = data
@@ -5998,6 +6607,7 @@ local function cupSetupSync()
 
     local function cupSyncBuildPayload(data)
         if type(data) ~= "table" then return nil end
+        cupMergeDescriptionAnimations(data)
         local out = {
             version = 5,
             rigType = data.rigType,
@@ -6068,7 +6678,7 @@ local function cupSetupSync()
         if type(payload.parts) == "table" then
             local parts = {}
             for name, pdata in pairs(payload.parts) do
-                parts[name] = {
+                local part = {
                     _class = pdata._class,
                     Size = pdata.Size,
                     Shape = pdata.Shape,
@@ -6078,6 +6688,20 @@ local function cupSetupSync()
                     Material = pdata.Material,
                     Transparency = pdata.Transparency,
                 }
+                -- Keep the Head decals/meshes: the fitted face lives there and
+                -- dropping it makes remote viewers show the default smile.
+                if name == "Head" and type(pdata.children) == "table" then
+                    local kids = {}
+                    for _, cdata in ipairs(pdata.children) do
+                        local cls = cdata._class
+                        if cls == "SpecialMesh" or cls == "BlockMesh" or cls == "CylinderMesh"
+                            or cls == "Decal" or cls == "Texture" or cls == "Attachment" then
+                            table.insert(kids, cdata)
+                        end
+                    end
+                    if #kids > 0 then part.children = kids end
+                end
+                parts[name] = part
             end
             lean.parts = parts
         end
@@ -6435,9 +7059,34 @@ local function makeToggleSwitch(parent, initialValue, onChanged)
     return track
 end
 
+local function clampCirclePosition()
+    local btn = circleGuiRef and circleGuiRef:FindFirstChild("CircleToggleBtn")
+    if not btn then return end
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local pos = btn.Position
+    local absX = pos.X.Scale * vp.X + pos.X.Offset
+    local absY = pos.Y.Scale * vp.Y + pos.Y.Offset
+    local maxX = math.max(vp.X - 46, 4)
+    local maxY = math.max(vp.Y - 46, 4)
+    local newX = math.clamp(absX, 4, maxX)
+    local newY = math.clamp(absY, 4, maxY)
+    if math.abs(newX - absX) > 0.5 or math.abs(newY - absY) > 0.5 then
+        btn.Position = UDim2.new(0, newX, 0, newY)
+        settings.circleBtnPos = {X = 0, Y = 0, OffsetX = newX, OffsetY = newY}
+        saveSettings()
+    end
+end
+
 local function updateCircle()
     if not circleGuiRef then return end
-    circleGuiRef.Enabled = (not isGuiOpen) and (settings.device == "Mobile")
+    -- Touch devices always get the floating open button, even if the saved
+    -- device preference says PC (common when settings came from another device).
+    local touch = UserInputService.TouchEnabled
+    circleGuiRef.Enabled = (not isGuiOpen) and (settings.device == "Mobile" or touch)
+    if circleGuiRef.Enabled then
+        clampCirclePosition()
+    end
 end
 
 local mouseUnlockBound = false
@@ -6901,6 +7550,10 @@ local function unloadScript()
         pcall(function() _G.CupcakeUiAnimConnection:Disconnect() end)
         _G.CupcakeUiAnimConnection = nil
     end
+    if _G.CupcakeCircleViewportConn then
+        pcall(function() _G.CupcakeCircleViewportConn:Disconnect() end)
+        _G.CupcakeCircleViewportConn = nil
+    end
     if stopSnow then pcall(stopSnow) end
     if _G.CupcakeSnowConnection then
         pcall(function() _G.CupcakeSnowConnection:Disconnect() end)
@@ -7147,12 +7800,17 @@ local function makeGui()
     circleBtn.Name = "CircleToggleBtn"
     circleBtn.Size = UDim2.new(0, 42, 0, 42)
     local savedPos = settings.circleBtnPos or {X = 1, Y = 1, OffsetX = -54, OffsetY = -54}
-    circleBtn.Position = UDim2.new(
-        tonumber(savedPos.X) or 1,
-        tonumber(savedPos.OffsetX) or -54,
-        tonumber(savedPos.Y) or 1,
-        tonumber(savedPos.OffsetY) or -54
-    )
+    local posXScale = tonumber(savedPos.X) or 1
+    local posYScale = tonumber(savedPos.Y) or 1
+    local posXOffset = tonumber(savedPos.OffsetX) or -54
+    local posYOffset = tonumber(savedPos.OffsetY) or -54
+    if UserInputService.TouchEnabled and posXScale == 1 and posYScale == 1 and posYOffset < -20 then
+        -- The old bottom-right default sits under Roblox's mobile jump button,
+        -- so the floating open button looked like it was missing.
+        posYScale = 0.5
+        posYOffset = -21
+    end
+    circleBtn.Position = UDim2.new(posXScale, posXOffset, posYScale, posYOffset)
     circleBtn.BackgroundColor3 = M3.SurfaceHigh
     circleBtn.BackgroundTransparency = 0
     circleBtn.BorderSizePixel = 0
@@ -7167,6 +7825,19 @@ local function makeGui()
     circleCorner.CornerRadius = UDim.new(1, 0)
     circleCorner.Parent = circleBtn
     local circleStroke = stroke(M3.GlassLine, 1, circleBtn, 0.82)
+
+    if _G.CupcakeCircleViewportConn then
+        pcall(function() _G.CupcakeCircleViewportConn:Disconnect() end)
+        _G.CupcakeCircleViewportConn = nil
+    end
+    local circleCam = workspace.CurrentCamera
+    if circleCam then
+        _G.CupcakeCircleViewportConn = circleCam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            if not scriptUnloaded and circleGuiRef and circleGuiRef.Enabled then
+                clampCirclePosition()
+            end
+        end)
+    end
 
     local circleDragging = false
     local circleDragStart, circleBtnStartPos
@@ -7701,7 +8372,7 @@ local function makeGui()
     settingsPage.ScrollBarThickness = 3
     settingsPage.ScrollBarImageColor3 = M3.Accent
     settingsPage.ScrollBarImageTransparency = 0.3
-    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 954)
+    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 1008)
     settingsPage.ScrollingDirection = Enum.ScrollingDirection.Y
     settingsPage.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
     settingsPage.Visible = false
@@ -8541,7 +9212,7 @@ local function makeGui()
     bgHint.Size = UDim2.new(1, -28, 0, 14)
     bgHint.Position = UDim2.new(0, 14, 0, 24)
     bgHint.BackgroundTransparency = 1
-    bgHint.Text = "Paste a direct image link (GitHub, Imgur...). Empty = default. Colours follow it."
+    bgHint.Text = "Paste a direct image link (GitHub, Imgur...). Empty = default. Colours and dark/light follow it."
     bgHint.TextColor3 = M3.OnSurfaceFaint
     bgHint.TextSize = 10
     bgHint.Font = Enum.Font.Gotham
@@ -8628,10 +9299,106 @@ local function makeGui()
     bgSet.MouseEnter:Connect(function() tween(bgSet, {BackgroundColor3 = M3.PrimaryHover}, 0.1) end)
     bgSet.MouseLeave:Connect(function() tween(bgSet, {BackgroundColor3 = M3.Primary}, 0.15) end)
 
+    local deleteAllRow = Instance.new("Frame")
+    deleteAllRow.Name = "Row_DeleteAll"
+    deleteAllRow.Size = UDim2.new(1, -8, 0, 48)
+    deleteAllRow.Position = UDim2.new(0, 4, 0, 900)
+    deleteAllRow.BackgroundColor3 = M3.Surface
+    deleteAllRow.BackgroundTransparency = 0.55
+    deleteAllRow.BorderSizePixel = 0
+    deleteAllRow.ZIndex = 2
+    deleteAllRow.Parent = settingsPage
+    corner(12, deleteAllRow)
+    stroke(M3.GlassLine, 1, deleteAllRow, 0.9)
+    frost(deleteAllRow, 12)
+
+    local deleteAllLabel = Instance.new("TextLabel")
+    deleteAllLabel.Name = "Label"
+    deleteAllLabel.Size = UDim2.new(1, -130, 0, 16)
+    deleteAllLabel.Position = UDim2.new(0, 14, 0, 7)
+    deleteAllLabel.BackgroundTransparency = 1
+    deleteAllLabel.Text = "Delete all fits"
+    deleteAllLabel.TextColor3 = M3.OnSurface
+    deleteAllLabel.TextSize = 13
+    deleteAllLabel.Font = Enum.Font.GothamMedium
+    deleteAllLabel.TextXAlignment = Enum.TextXAlignment.Left
+    deleteAllLabel.ZIndex = 3
+    deleteAllLabel.Parent = deleteAllRow
+
+    local deleteAllHint = Instance.new("TextLabel")
+    deleteAllHint.Name = "Hint"
+    deleteAllHint.Size = UDim2.new(1, -130, 0, 14)
+    deleteAllHint.Position = UDim2.new(0, 14, 0, 25)
+    deleteAllHint.BackgroundTransparency = 1
+    deleteAllHint.Text = "Remove every saved fit and autoload choice"
+    deleteAllHint.TextColor3 = M3.OnSurfaceFaint
+    deleteAllHint.TextSize = 10
+    deleteAllHint.Font = Enum.Font.Gotham
+    deleteAllHint.TextXAlignment = Enum.TextXAlignment.Left
+    deleteAllHint.ZIndex = 3
+    deleteAllHint.Parent = deleteAllRow
+
+    local deleteAllBtn = Instance.new("TextButton")
+    deleteAllBtn.Name = "DeleteAll"
+    deleteAllBtn.Size = UDim2.new(0, 94, 0, 26)
+    deleteAllBtn.Position = UDim2.new(1, -108, 0.5, -13)
+    deleteAllBtn.BackgroundColor3 = M3.ErrorContainer
+    deleteAllBtn.BackgroundTransparency = 1
+    deleteAllBtn.BorderSizePixel = 0
+    deleteAllBtn.Text = "Delete all"
+    deleteAllBtn.TextColor3 = M3.Error
+    deleteAllBtn.TextSize = 11
+    deleteAllBtn.Font = Enum.Font.GothamBold
+    deleteAllBtn.AutoButtonColor = false
+    deleteAllBtn.ZIndex = 3
+    deleteAllBtn.Parent = deleteAllRow
+    corner(8, deleteAllBtn)
+    local deleteAllStroke = stroke(M3.Error, 1, deleteAllBtn, 0.55)
+
+    local deleteAllArmed = false
+    local deleteAllTimer = nil
+    local function resetDeleteAll()
+        deleteAllArmed = false
+        if deleteAllTimer then
+            task.cancel(deleteAllTimer)
+            deleteAllTimer = nil
+        end
+        deleteAllBtn.Text = "Delete all"
+        deleteAllBtn.TextColor3 = M3.Error
+    end
+
+    deleteAllBtn.MouseEnter:Connect(function()
+        tween(deleteAllBtn, {BackgroundTransparency = 0.75}, 0.12)
+        tween(deleteAllStroke, {Transparency = 0.15}, 0.12)
+    end)
+    deleteAllBtn.MouseLeave:Connect(function()
+        tween(deleteAllBtn, {BackgroundTransparency = 1}, 0.15)
+        tween(deleteAllStroke, {Transparency = 0.55}, 0.15)
+    end)
+    deleteAllBtn.MouseButton1Click:Connect(function()
+        if not deleteAllArmed then
+            deleteAllArmed = true
+            deleteAllBtn.Text = "Confirm?"
+            if deleteAllTimer then task.cancel(deleteAllTimer) end
+            deleteAllTimer = task.delay(3, resetDeleteAll)
+            return
+        end
+        resetDeleteAll()
+        table.clear(savedAvatars)
+        settings.autoloadR15 = ""
+        settings.autoloadR6 = ""
+        lastAppliedAvatarData = nil
+        saveSettings()
+        saveSaves()
+        refreshAutoloadLabel()
+        refreshGrid()
+        showToast("Deleted all saved fits")
+    end)
+
     local unloadRow = Instance.new("Frame")
     unloadRow.Name = "Row_Unload"
     unloadRow.Size = UDim2.new(1, -8, 0, 48)
-    unloadRow.Position = UDim2.new(0, 4, 0, 900)
+    unloadRow.Position = UDim2.new(0, 4, 0, 954)
     unloadRow.BackgroundColor3 = M3.Surface
     unloadRow.BackgroundTransparency = 0.55
     unloadRow.BorderSizePixel = 0
@@ -8925,7 +9692,7 @@ local function makeGui()
         wearHint.Size = UDim2.new(1, -120, 0, 16)
         wearHint.Position = UDim2.new(0, 64, 0, 29)
         wearHint.BackgroundTransparency = 1
-        wearHint.Text = "Tap to wear"
+        wearHint.Text = "Tap to wear | " .. (cupFitRigIsR6(data) and "R6" or "R15")
         wearHint.TextColor3 = M3.OnSurfaceFaint
         wearHint.TextSize = 11
         wearHint.Font = Enum.Font.Gotham
@@ -9418,6 +10185,10 @@ local function makeGui()
     local saveNameDraft = ""
     local copyIdDraft = ""
     local copyIdTarget = nil
+    local copyIdUser = nil
+    local copyIdOutfits = {}
+    local copyIdOutfitsLoading = false
+    local copyIdOutfitsError = false
     local copyIdToken = 0
     local copyIdLoading = false
     local idTabActive = false
@@ -9474,17 +10245,23 @@ local function makeGui()
                 n = n + 1
                 name = baseName .. " (" .. n .. ")"
             end
-            local plrData, char, userId = nil, nil, nil
+            local plrData, char, userId, outfitId = nil, nil, nil, nil
             pcall(function() plrData = plr.data end)
             pcall(function() char = plr.Character end)
             pcall(function() userId = plr.UserId end)
+            pcall(function() outfitId = plr.outfitId end)
             local saved = false
             if plrData then
                 saved = SaveAvatarDataWithName(name, plrData)
             elseif char then
                 saved = SaveAvatarWithName(name, char, true)
             end
-            if not saved and userId and userId > 0 then
+            if not saved and outfitId then
+                local data = cupCaptureAvatarFromOutfitId(outfitId, 12)
+                if data then
+                    saved = SaveAvatarDataWithName(name, data)
+                end
+            elseif not saved and userId and userId > 0 then
                 local data = cupCaptureAvatarForUserId(userId, 12)
                 if data then
                     saved = SaveAvatarDataWithName(name, data)
@@ -9499,6 +10276,10 @@ local function makeGui()
         end
         selectedCopyPlayers = {}
         copyIdTarget = nil
+        copyIdUser = nil
+        copyIdOutfits = {}
+        copyIdOutfitsLoading = false
+        copyIdOutfitsError = false
         copyIdDraft = ""
         refreshGrid()
         closeModal()
@@ -9507,9 +10288,9 @@ local function makeGui()
         end
     end
 
-    local function makeCopyRow(displayName, username, userId, selected, onToggle, layoutOrder)
+    local function makeCopyRow(displayName, username, userId, selected, onToggle, layoutOrder, rowKey, thumbImage)
         local row = Instance.new("TextButton")
-        row.Name = "PlayerRow_" .. tostring(userId)
+        row.Name = "PlayerRow_" .. tostring(rowKey or userId)
         row.Size = UDim2.new(1, 0, 0, 44)
         row.BackgroundColor3 = M3.SurfaceHigh
         row.BackgroundTransparency = 0.4
@@ -9527,9 +10308,36 @@ local function makeGui()
         thumb.Position = UDim2.new(0, 7, 0.5, -15)
         thumb.BackgroundColor3 = M3.SurfaceHighest
         thumb.BorderSizePixel = 0
-        thumb.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(userId) .. "&w=150&h=150"
         thumb.ZIndex = 104
         thumb.Parent = row
+        local headshot = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(userId) .. "&w=150&h=150"
+        thumb.Image = thumbImage or headshot
+        if thumbImage then
+            -- rbxthumb Outfit images are engine-rendered. If a thumbnail
+            -- genuinely fails, fall back to the user's headshot so the row is
+            -- never blank. (The old fixed delay could replace a slow outfit
+            -- image with the pfp before it finished loading.)
+            task.spawn(function()
+                local preloadOk = pcall(function()
+                    ContentProvider:PreloadAsync({thumb}, function(_, status)
+                        if not thumb.Parent then return end
+                        if status == Enum.AssetFetchStatus.Success then
+                            thumb.Image = thumbImage
+                        else
+                            thumb.Image = headshot
+                        end
+                    end)
+                end)
+                if not preloadOk and thumb.Parent then
+                    task.wait(5)
+                    if thumb.Parent then
+                        local loaded = false
+                        pcall(function() loaded = thumb.IsLoaded end)
+                        if not loaded then thumb.Image = headshot end
+                    end
+                end
+            end)
+        end
         corner(15, thumb)
         stroke(M3.GlassLine, 1, thumb, 0.82)
 
@@ -9611,26 +10419,56 @@ local function makeGui()
         for _, c in pairs(playerList:GetChildren()) do
             if c:IsA("TextButton") or c:IsA("TextLabel") or c:IsA("Frame") then c:Destroy() end
         end
+        local function addInfo(text)
+            local empty = Instance.new("TextLabel")
+            empty.Name = "EmptyLabel"
+            empty.Size = UDim2.new(1, 0, 0, 34)
+            empty.BackgroundTransparency = 1
+            empty.Text = text
+            empty.TextColor3 = M3.OnSurfaceFaint
+            empty.TextSize = 11
+            empty.Font = Enum.Font.Gotham
+            empty.TextWrapped = true
+            empty.ZIndex = 103
+            empty.Parent = playerList
+        end
+
         local others = 0
         if activeTab == "id" then
-            local target = copyIdTarget
-            if target then
-                others = 1
-                makeCopyRow(target.DisplayName, target.Name, target.UserId, selectedCopyPlayers[target] == true, function(state)
-                    selectedCopyPlayers[target] = state or nil
-                end, -1)
-            end
-            if others == 0 then
-                local empty = Instance.new("TextLabel")
-                empty.Name = "EmptyLabel"
-                empty.Size = UDim2.new(1, 0, 0, 60)
-                empty.BackgroundTransparency = 1
-                empty.Text = copyIdLoading and "Loading avatar..." or "Enter a Player ID above"
-                empty.TextColor3 = M3.OnSurfaceFaint
-                empty.TextSize = 11
-                empty.Font = Enum.Font.Gotham
-                empty.ZIndex = 103
-                empty.Parent = playerList
+            local user = copyIdUser
+            if user then
+                local target = copyIdTarget
+                if target then
+                    others = others + 1
+                    makeCopyRow(user.DisplayName or user.Name, user.Name .. " | current fit", user.UserId,
+                        selectedCopyPlayers[target] == true, function(state)
+                            selectedCopyPlayers[target] = state or nil
+                        end, -1, "current")
+                end
+                for index, outfit in ipairs(copyIdOutfits) do
+                    others = others + 1
+                    local outfitTarget = outfit.target
+                    makeCopyRow(outfit.name, user.Name .. " | saved outfit", user.UserId,
+                        selectedCopyPlayers[outfitTarget] == true, function(state)
+                            selectedCopyPlayers[outfitTarget] = state or nil
+                        end, index, "outfit_" .. tostring(outfit.id),
+                        "rbxthumb://type=Outfit&id=" .. tostring(outfit.id) .. "&w=150&h=150")
+                end
+                if copyIdOutfitsLoading then
+                    addInfo("Loading saved outfits...")
+                elseif copyIdOutfitsError then
+                    addInfo("Could not load saved outfits - tap Load to retry")
+                elseif not copyIdLoading and #copyIdOutfits == 0 and others > 0 then
+                    addInfo("No saved outfits found for this user")
+                elseif copyIdLoading and others == 0 then
+                    addInfo("Loading avatar...")
+                end
+            else
+                if copyIdLoading then
+                    addInfo("Looking up user...")
+                else
+                    addInfo("Enter a username or Player ID above")
+                end
             end
             return
         end
@@ -9658,10 +10496,9 @@ local function makeGui()
 
     local function loadCopyId()
         if copyIdLoading then return end
-        local idText = modalInput.Text:gsub("%D", "")
-        local userId = tonumber(idText)
-        if not userId or userId <= 0 or userId > 1e15 then
-            showToast("Enter a valid Roblox user ID")
+        local typed = modalInput.Text:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^@", "")
+        if typed == "" then
+            showToast("Enter a username or Player ID")
             modalInput:CaptureFocus()
             return
         end
@@ -9672,48 +10509,130 @@ local function makeGui()
         copyLoadBtn.Text = "..."
 
         local oldTarget = copyIdTarget
-        if oldTarget then
-            selectedCopyPlayers[oldTarget] = nil
-            copyIdTarget = nil
-        end
-        copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(userId) .. "&w=150&h=150"
-        copyIdPfp.Visible = true
+        if oldTarget then selectedCopyPlayers[oldTarget] = nil end
+        copyIdTarget = nil
+        copyIdUser = nil
+        copyIdOutfits = {}
+        copyIdOutfitsLoading = false
+        copyIdOutfitsError = false
+        copyIdPfp.Image = ""
+        copyIdPfp.Visible = false
         populatePlayerList()
         updateCopySaveBtn()
 
         task.spawn(function()
+            -- Accept a numeric ID, a profile URL, or a username.
+            local userId = cupResolveUserId(typed)
+            if token ~= copyIdToken then return end
+            if not userId then
+                copyIdLoading = false
+                copyLoadBtn.Text = "Load"
+                populatePlayerList()
+                local numeric = tonumber(typed:match("users/(%d+)") or typed)
+                if numeric then
+                    showToast("Could not load that Player ID - try again")
+                else
+                    -- Roblox rate-limits username lookups; a numeric ID
+                    -- always goes straight through.
+                    showToast("Username lookup failed - try again or use the Player ID")
+                end
+                return
+            end
+
+            copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(userId) .. "&w=150&h=150"
+            copyIdPfp.Visible = true
+
             local name = "Player " .. tostring(userId)
             pcall(function()
                 local fetched = Players:GetNameFromUserIdAsync(userId)
                 if fetched and fetched ~= "" then name = fetched end
             end)
-            local data = cupCaptureAvatarForUserId(userId, 12)
             if token ~= copyIdToken then return end
-            copyIdLoading = false
-            copyLoadBtn.Text = "Load"
-            if not data then
-                populatePlayerList()
-                showToast("Could not load that avatar")
-                return
-            end
-            local target = {Name = name, DisplayName = name, UserId = userId, data = data}
-            copyIdTarget = target
-            if activeTab == "id" then
-                selectedCopyPlayers[target] = true
-            end
+
+            copyIdUser = {Name = name, DisplayName = name, UserId = userId}
+            copyIdOutfitsLoading = true
             populatePlayerList()
-            updateCopySaveBtn()
-            showToast("Loaded " .. name)
+
+            -- Load the worn fit and the saved outfit list at the same time so
+            -- a slow/rate-limited avatar API does not hide the outfits.
+            local currentData = nil
+            local pending = 2
+            local function finishOne()
+                pending = pending - 1
+                if pending > 0 or token ~= copyIdToken then return end
+                populatePlayerList()
+                updateCopySaveBtn()
+                if currentData then
+                    if copyIdOutfitsError then
+                        showToast("Loaded " .. name .. " - saved outfits unavailable")
+                    else
+                        local extra = #copyIdOutfits > 0 and (" + " .. #copyIdOutfits .. " outfits") or ""
+                        showToast("Loaded " .. name .. extra)
+                    end
+                elseif #copyIdOutfits > 0 then
+                    showToast("Loaded " .. #copyIdOutfits .. " outfits for " .. name)
+                else
+                    showToast("Could not load that avatar - try again")
+                end
+            end
+
+            task.spawn(function()
+                local data = cupCaptureAvatarForUserId(userId, 10)
+                if token ~= copyIdToken then return end
+                if data then
+                    currentData = data
+                    local target = {Name = name, DisplayName = name, UserId = userId, data = data}
+                    copyIdTarget = target
+                    if activeTab == "id" then selectedCopyPlayers[target] = true end
+                end
+                -- Re-enable Load as soon as the avatar attempt is over; the
+                -- outfit fetch has its own "Loading saved outfits..." row and
+                -- must never lock the button.
+                copyIdLoading = false
+                copyLoadBtn.Text = "Load"
+                populatePlayerList()
+                updateCopySaveBtn()
+                finishOne()
+            end)
+
+            task.spawn(function()
+                -- Fails quietly if the executor cannot reach the avatar API.
+                local outfits = cupFetchUserOutfits(userId)
+                if token ~= copyIdToken then return end
+                copyIdOutfits = {}
+                copyIdOutfitsError = outfits == nil
+                for _, outfit in ipairs(outfits or {}) do
+                    table.insert(copyIdOutfits, {
+                        id = outfit.id,
+                        name = outfit.name,
+                        target = {
+                            Name = name .. " - " .. outfit.name,
+                            DisplayName = outfit.name,
+                            UserId = userId,
+                            outfitId = outfit.id,
+                        },
+                    })
+                end
+                copyIdOutfitsLoading = false
+                if activeTab == "id" then
+                    populatePlayerList()
+                    updateCopySaveBtn()
+                end
+                finishOne()
+            end)
         end)
     end
 
     copyLoadBtn.MouseButton1Click:Connect(loadCopyId)
 
     local function updateCopyIdPreview()
-        local typedText = modalInput.Text:gsub("%D", "")
-        local typedId = tonumber(typedText)
+        local typed = modalInput.Text:gsub("^%s+", ""):gsub("%s+$", "")
+        local typedId = tonumber(typed:match("users/(%d+)") or typed)
         if typedId and typedId > 0 then
             copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(typedId) .. "&w=150&h=150"
+            copyIdPfp.Visible = true
+        elseif copyIdUser then
+            copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(copyIdUser.UserId) .. "&w=150&h=150"
             copyIdPfp.Visible = true
         elseif copyIdTarget then
             copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(copyIdTarget.UserId) .. "&w=150&h=150"
@@ -9726,9 +10645,11 @@ local function makeGui()
 
     modalInput:GetPropertyChangedSignal("Text"):Connect(function()
         if not idTabActive then return end
-        if copyIdLoading then
+        if copyIdLoading or copyIdOutfitsLoading then
             copyIdToken = copyIdToken + 1
             copyIdLoading = false
+            copyIdOutfitsLoading = false
+            copyIdOutfitsError = false
             copyLoadBtn.Text = "Load"
             populatePlayerList()
         end
@@ -9761,6 +10682,8 @@ local function makeGui()
             playerList.Visible = false
             playerList.Position = UDim2.new(0, 20, 0, 94)
             playerList.Size = UDim2.new(1, -40, 0, 118)
+            modalBox.Size = UDim2.new(0, 300, 0, 286)
+            modalBox.Position = UDim2.new(0.5, -150, 0.5, -143)
             btnSaveModal.Visible = true
             selectedCopyPlayers = {}
             updateCopySaveBtn()
@@ -9776,6 +10699,8 @@ local function makeGui()
             playerList.Visible = true
             playerList.Position = UDim2.new(0, 20, 0, 94)
             playerList.Size = UDim2.new(1, -40, 0, 118)
+            modalBox.Size = UDim2.new(0, 300, 0, 286)
+            modalBox.Position = UDim2.new(0.5, -150, 0.5, -143)
             btnSaveModal.Visible = true
             selectedCopyPlayers = {}
             populatePlayerList()
@@ -9788,22 +10713,29 @@ local function makeGui()
             inputWrap.Visible = true
             inputWrap.Position = UDim2.new(0, 20, 0, 94)
             copyLoadBtn.Visible = true
-            copyIdPfp.Visible = copyIdTarget ~= nil
-            if copyIdTarget then
-                copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(copyIdTarget.UserId) .. "&w=150&h=150"
+            local pfpUser = copyIdUser or copyIdTarget
+            copyIdPfp.Visible = pfpUser ~= nil
+            if pfpUser then
+                copyIdPfp.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(pfpUser.UserId) .. "&w=150&h=150"
             end
             modalInput.Size = UDim2.new(1, -102, 1, 0)
             modalInput.Position = UDim2.new(0, 38, 0, 0)
-            modalInput.PlaceholderText = "Player ID..."
+            modalInput.PlaceholderText = "Username or Player ID..."
             modalInput.Text = copyIdDraft
-            if copyIdDraft == "" and copyIdTarget then
-                modalInput.Text = tostring(copyIdTarget.UserId)
+            if copyIdDraft == "" then
+                if copyIdUser then
+                    modalInput.Text = copyIdUser.Name
+                elseif copyIdTarget then
+                    modalInput.Text = tostring(copyIdTarget.UserId)
+                end
             end
             idTabActive = true
             updateCopyIdPreview()
             playerList.Visible = true
             playerList.Position = UDim2.new(0, 20, 0, 138)
-            playerList.Size = UDim2.new(1, -40, 0, 90)
+            playerList.Size = UDim2.new(1, -40, 0, 150)
+            modalBox.Size = UDim2.new(0, 300, 0, 344)
+            modalBox.Position = UDim2.new(0.5, -150, 0.5, -172)
             btnSaveModal.Visible = true
             selectedCopyPlayers = {}
             if copyIdTarget then selectedCopyPlayers[copyIdTarget] = true end
@@ -9819,6 +10751,9 @@ local function makeGui()
         modalMode = mode or "save"
         modalRenameTarget = prefillName
         idTabActive = false
+        copyIdLoading = false
+        copyIdOutfitsLoading = false
+        copyIdOutfitsError = false
         if modalMode == "rename" then
             modalTitle.Text = "Rename avatar"
             tabBar.Visible = false
@@ -9863,6 +10798,8 @@ local function makeGui()
         idTabActive = false
         copyIdToken = copyIdToken + 1
         copyIdLoading = false
+        copyIdOutfitsLoading = false
+        copyIdOutfitsError = false
         copyLoadBtn.Text = "Load"
         modal.Visible = false
     end
