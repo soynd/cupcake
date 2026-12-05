@@ -9932,215 +9932,220 @@ local function makeGui()
         end
     end)
 
-    local optionsMenu = Instance.new("Frame")
-    optionsMenu.Name = "OptionsMenu"
-    optionsMenu.Size = UDim2.new(0, 148, 0, 120)
-    optionsMenu.BackgroundColor3 = M3.Surface
-    optionsMenu.BackgroundTransparency = 0
-    optionsMenu.BorderSizePixel = 0
-    optionsMenu.Visible = false
-    optionsMenu.ZIndex = 200
-    optionsMenu.Parent = mf
-    optionsMenu.ClipsDescendants = true
-    corner(12, optionsMenu)
-    stroke(M3.GlassLine, 1, optionsMenu, 0.8)
+    -- Building this menu uses many locals; keeping it in its own function
+    -- avoids the 200-register limit on older Luau builds (Delta/Android).
+    local function buildOptionsMenu()
+        local optionsMenu = Instance.new("Frame")
+        optionsMenu.Name = "OptionsMenu"
+        optionsMenu.Size = UDim2.new(0, 148, 0, 120)
+        optionsMenu.BackgroundColor3 = M3.Surface
+        optionsMenu.BackgroundTransparency = 0
+        optionsMenu.BorderSizePixel = 0
+        optionsMenu.Visible = false
+        optionsMenu.ZIndex = 200
+        optionsMenu.Parent = mf
+        optionsMenu.ClipsDescendants = true
+        corner(12, optionsMenu)
+        stroke(M3.GlassLine, 1, optionsMenu, 0.8)
 
-    local optionsGrad = Instance.new("UIGradient")
-    optionsGrad.Name = "MenuGrad"
-    optionsGrad.Rotation = 90
-    optionsGrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, M3.GlassGradientTop),
-        ColorSequenceKeypoint.new(0.55, M3.GlassTint),
-        ColorSequenceKeypoint.new(1, M3.GlassGradientBot),
-    })
-    optionsGrad.Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 0.02),
-        NumberSequenceKeypoint.new(1, 0.18),
-    })
-    optionsGrad.Parent = optionsMenu
+        local optionsGrad = Instance.new("UIGradient")
+        optionsGrad.Name = "MenuGrad"
+        optionsGrad.Rotation = 90
+        optionsGrad.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, M3.GlassGradientTop),
+            ColorSequenceKeypoint.new(0.55, M3.GlassTint),
+            ColorSequenceKeypoint.new(1, M3.GlassGradientBot),
+        })
+        optionsGrad.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.02),
+            NumberSequenceKeypoint.new(1, 0.18),
+        })
+        optionsGrad.Parent = optionsMenu
 
-    local optionsScale = Instance.new("UIScale")
-    optionsScale.Name = "AnimScale"
-    optionsScale.Parent = optionsMenu
+        local optionsScale = Instance.new("UIScale")
+        optionsScale.Name = "AnimScale"
+        optionsScale.Parent = optionsMenu
 
-    local optionsMenuPad = Instance.new("UIPadding")
-    optionsMenuPad.PaddingTop = UDim.new(0, 7)
-    optionsMenuPad.PaddingBottom = UDim.new(0, 7)
-    optionsMenuPad.PaddingLeft = UDim.new(0, 6)
-    optionsMenuPad.PaddingRight = UDim.new(0, 6)
-    optionsMenuPad.Parent = optionsMenu
+        local optionsMenuPad = Instance.new("UIPadding")
+        optionsMenuPad.PaddingTop = UDim.new(0, 7)
+        optionsMenuPad.PaddingBottom = UDim.new(0, 7)
+        optionsMenuPad.PaddingLeft = UDim.new(0, 6)
+        optionsMenuPad.PaddingRight = UDim.new(0, 6)
+        optionsMenuPad.Parent = optionsMenu
 
-    local optionsMenuBg = Instance.new("TextButton")
-    optionsMenuBg.Name = "OptionsMenuBg"
-    optionsMenuBg.Size = UDim2.new(1, 0, 1, 0)
-    optionsMenuBg.BackgroundColor3 = M3.Backdrop
-    optionsMenuBg.BackgroundTransparency = 0.82
-    optionsMenuBg.Text = ""
-    optionsMenuBg.AutoButtonColor = false
-    optionsMenuBg.ZIndex = 150
-    optionsMenuBg.Visible = false
-    optionsMenuBg.Parent = mf
-
-    local optionsMenuToken = 0
-    local optionsScaleTween = nil
-    local function animateOptionsScale(target, time)
-        if optionsScaleTween then optionsScaleTween:Cancel() end
-        optionsScaleTween = TweenService:Create(
-            optionsScale,
-            TweenInfo.new(time, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-            {Scale = target}
-        )
-        optionsScaleTween:Play()
-    end
-
-    local function closeOptionsMenu(instant)
-        optionsMenuToken = optionsMenuToken + 1
-        local token = optionsMenuToken
+        local optionsMenuBg = Instance.new("TextButton")
+        optionsMenuBg.Name = "OptionsMenuBg"
+        optionsMenuBg.Size = UDim2.new(1, 0, 1, 0)
+        optionsMenuBg.BackgroundColor3 = M3.Backdrop
+        optionsMenuBg.BackgroundTransparency = 0.82
+        optionsMenuBg.Text = ""
+        optionsMenuBg.AutoButtonColor = false
+        optionsMenuBg.ZIndex = 150
         optionsMenuBg.Visible = false
-        if resetDeleteConfirm then resetDeleteConfirm() end
-        if instant then
+        optionsMenuBg.Parent = mf
+
+        local optionsMenuToken = 0
+        local optionsScaleTween = nil
+        local function animateOptionsScale(target, time)
             if optionsScaleTween then optionsScaleTween:Cancel() end
-            optionsMenu.Visible = false
-            optionsMenu.BackgroundTransparency = 0
-            optionsScale.Scale = 1
-            return
+            optionsScaleTween = TweenService:Create(
+                optionsScale,
+                TweenInfo.new(time, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+                {Scale = target}
+            )
+            optionsScaleTween:Play()
         end
-        animateOptionsScale(0.92, 0.12)
-        tween(optionsMenu, {BackgroundTransparency = 0.3}, 0.12)
-        task.delay(0.13, function()
-            if token == optionsMenuToken then
+
+        local function closeOptionsMenu(instant)
+            optionsMenuToken = optionsMenuToken + 1
+            local token = optionsMenuToken
+            optionsMenuBg.Visible = false
+            if resetDeleteConfirm then resetDeleteConfirm() end
+            if instant then
+                if optionsScaleTween then optionsScaleTween:Cancel() end
                 optionsMenu.Visible = false
                 optionsMenu.BackgroundTransparency = 0
                 optionsScale.Scale = 1
+                return
+            end
+            animateOptionsScale(0.92, 0.12)
+            tween(optionsMenu, {BackgroundTransparency = 0.3}, 0.12)
+            task.delay(0.13, function()
+                if token == optionsMenuToken then
+                    optionsMenu.Visible = false
+                    optionsMenu.BackgroundTransparency = 0
+                    optionsScale.Scale = 1
+                end
+            end)
+        end
+        optionsMenuBg.MouseButton1Click:Connect(function()
+            closeOptionsMenu()
+        end)
+
+        local optionsMenuLayout = Instance.new("UIListLayout")
+        optionsMenuLayout.Padding = UDim.new(0, 2)
+        optionsMenuLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        optionsMenuLayout.Parent = optionsMenu
+
+        local optionsMenuTarget = nil
+
+        local function makeMenuOption(text, color, order)
+            local btn = Instance.new("TextButton")
+            btn.Name = "Opt_" .. text
+            btn.Size = UDim2.new(1, 0, 0, 34)
+            btn.BackgroundColor3 = M3.SurfaceHighest
+            btn.BackgroundTransparency = 1
+            btn.Text = text
+            btn.TextColor3 = color
+            btn.TextSize = 12
+            btn.Font = Enum.Font.GothamMedium
+            btn.TextXAlignment = Enum.TextXAlignment.Left
+            btn.AutoButtonColor = false
+            btn.ZIndex = 201
+            btn.LayoutOrder = order
+            btn.Parent = optionsMenu
+            corner(8, btn)
+            local btnStroke = stroke(M3.GlassLine, 1, btn, 1)
+
+            local btnPad = Instance.new("UIPadding")
+            btnPad.PaddingLeft = UDim.new(0, 12)
+            btnPad.Parent = btn
+
+            btn.MouseEnter:Connect(function()
+                tween(btn, {BackgroundTransparency = 0.72}, 0.1)
+                tween(btnStroke, {Transparency = 0.88}, 0.1)
+            end)
+            btn.MouseLeave:Connect(function()
+                tween(btn, {BackgroundTransparency = 1}, 0.15)
+                tween(btnStroke, {Transparency = 1}, 0.15)
+            end)
+            return btn
+        end
+
+        local btnMenuUpdate = makeMenuOption("Update", M3.OnSurface, 1)
+        local btnMenuRename = makeMenuOption("Rename", M3.OnSurface, 2)
+        local btnMenuDelete = makeMenuOption("Delete", M3.Error, 3)
+
+        btnMenuUpdate.MouseButton1Click:Connect(function()
+            if not optionsMenuTarget then return end
+            local target = optionsMenuTarget
+            closeOptionsMenu(true)
+            if UpdateAvatar(target) then
+                refreshGrid()
+                showToast("Updated " .. target)
+            else
+                showToast("Could not update " .. target)
             end
         end)
-    end
-    optionsMenuBg.MouseButton1Click:Connect(function()
-        closeOptionsMenu()
-    end)
 
-    local optionsMenuLayout = Instance.new("UIListLayout")
-    optionsMenuLayout.Padding = UDim.new(0, 2)
-    optionsMenuLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    optionsMenuLayout.Parent = optionsMenu
-
-    local optionsMenuTarget = nil
-
-    local function makeMenuOption(text, color, order)
-        local btn = Instance.new("TextButton")
-        btn.Name = "Opt_" .. text
-        btn.Size = UDim2.new(1, 0, 0, 34)
-        btn.BackgroundColor3 = M3.SurfaceHighest
-        btn.BackgroundTransparency = 1
-        btn.Text = text
-        btn.TextColor3 = color
-        btn.TextSize = 12
-        btn.Font = Enum.Font.GothamMedium
-        btn.TextXAlignment = Enum.TextXAlignment.Left
-        btn.AutoButtonColor = false
-        btn.ZIndex = 201
-        btn.LayoutOrder = order
-        btn.Parent = optionsMenu
-        corner(8, btn)
-        local btnStroke = stroke(M3.GlassLine, 1, btn, 1)
-
-        local btnPad = Instance.new("UIPadding")
-        btnPad.PaddingLeft = UDim.new(0, 12)
-        btnPad.Parent = btn
-
-        btn.MouseEnter:Connect(function()
-            tween(btn, {BackgroundTransparency = 0.72}, 0.1)
-            tween(btnStroke, {Transparency = 0.88}, 0.1)
+        btnMenuRename.MouseButton1Click:Connect(function()
+            closeOptionsMenu(true)
+            if optionsMenuTarget then
+                openModal("rename", optionsMenuTarget)
+            end
         end)
-        btn.MouseLeave:Connect(function()
-            tween(btn, {BackgroundTransparency = 1}, 0.15)
-            tween(btnStroke, {Transparency = 1}, 0.15)
-        end)
-        return btn
-    end
 
-    local btnMenuUpdate = makeMenuOption("Update", M3.OnSurface, 1)
-    local btnMenuRename = makeMenuOption("Rename", M3.OnSurface, 2)
-    local btnMenuDelete = makeMenuOption("Delete", M3.Error, 3)
-
-    btnMenuUpdate.MouseButton1Click:Connect(function()
-        if not optionsMenuTarget then return end
-        local target = optionsMenuTarget
-        closeOptionsMenu(true)
-        if UpdateAvatar(target) then
-            refreshGrid()
-            showToast("Updated " .. target)
-        else
-            showToast("Could not update " .. target)
-        end
-    end)
-
-    btnMenuRename.MouseButton1Click:Connect(function()
-        closeOptionsMenu(true)
-        if optionsMenuTarget then
-            openModal("rename", optionsMenuTarget)
-        end
-    end)
-
-    local deleteConfirmTarget = nil
-    local deleteConfirmTimer = nil
-    resetDeleteConfirm = function()
-        deleteConfirmTarget = nil
-        if deleteConfirmTimer then
-            task.cancel(deleteConfirmTimer)
-            deleteConfirmTimer = nil
-        end
-        btnMenuDelete.Text = "Delete"
-        btnMenuDelete.TextColor3 = M3.Error
-    end
-
-    btnMenuDelete.MouseButton1Click:Connect(function()
-        if not optionsMenuTarget then return end
-        if deleteConfirmTarget ~= optionsMenuTarget then
-            deleteConfirmTarget = optionsMenuTarget
-            btnMenuDelete.Text = "Confirm?"
+        local deleteConfirmTarget = nil
+        local deleteConfirmTimer = nil
+        resetDeleteConfirm = function()
+            deleteConfirmTarget = nil
+            if deleteConfirmTimer then
+                task.cancel(deleteConfirmTimer)
+                deleteConfirmTimer = nil
+            end
+            btnMenuDelete.Text = "Delete"
             btnMenuDelete.TextColor3 = M3.Error
-            if deleteConfirmTimer then task.cancel(deleteConfirmTimer) end
-            deleteConfirmTimer = task.delay(2.5, resetDeleteConfirm)
-            return
         end
-        resetDeleteConfirm()
-        closeOptionsMenu(true)
-        local deletedName = optionsMenuTarget
-        DeleteAvatar(deletedName)
-        if settings.autoloadR15 == deletedName or settings.autoloadR6 == deletedName then
-            if settings.autoloadR15 == deletedName then settings.autoloadR15 = "" end
-            if settings.autoloadR6 == deletedName then settings.autoloadR6 = "" end
-            saveSettings()
+
+        btnMenuDelete.MouseButton1Click:Connect(function()
+            if not optionsMenuTarget then return end
+            if deleteConfirmTarget ~= optionsMenuTarget then
+                deleteConfirmTarget = optionsMenuTarget
+                btnMenuDelete.Text = "Confirm?"
+                btnMenuDelete.TextColor3 = M3.Error
+                if deleteConfirmTimer then task.cancel(deleteConfirmTimer) end
+                deleteConfirmTimer = task.delay(2.5, resetDeleteConfirm)
+                return
+            end
+            resetDeleteConfirm()
+            closeOptionsMenu(true)
+            local deletedName = optionsMenuTarget
+            DeleteAvatar(deletedName)
+            if settings.autoloadR15 == deletedName or settings.autoloadR6 == deletedName then
+                if settings.autoloadR15 == deletedName then settings.autoloadR15 = "" end
+                if settings.autoloadR6 == deletedName then settings.autoloadR6 = "" end
+                saveSettings()
+            end
+            refreshAutoloadLabel()
+            refreshGrid()
+        end)
+
+        openOptionsMenu = function(name, anchorBtn)
+            optionsMenuTarget = name
+            local menuHeight = 120
+            optionsMenu.Size = UDim2.new(0, 148, 0, menuHeight)
+
+            local absPos = anchorBtn.AbsolutePosition
+            local mfPos = mf.AbsolutePosition
+            local scale = math.max(uiScale.Scale, 0.01)
+            local localW = mf.Size.X.Offset
+            local localH = mf.Size.Y.Offset
+            local anchorX = (absPos.X - mfPos.X) / scale
+            local anchorY = (absPos.Y - mfPos.Y) / scale
+            local anchorH = anchorBtn.AbsoluteSize.Y / scale
+            local x = math.clamp(anchorX, 8, localW - 156)
+            local y = math.clamp(anchorY + anchorH + 4, 8, localH - menuHeight - 8)
+            optionsMenu.Position = UDim2.new(0, x, 0, y)
+            optionsMenuToken = optionsMenuToken + 1
+            optionsMenu.Visible = true
+            optionsMenu.BackgroundTransparency = 0.28
+            tween(optionsMenu, {BackgroundTransparency = 0}, 0.16)
+            optionsMenuBg.Visible = true
+            optionsScale.Scale = 0.92
+            animateOptionsScale(1, 0.18)
         end
-        refreshAutoloadLabel()
-        refreshGrid()
-    end)
-
-    openOptionsMenu = function(name, anchorBtn)
-        optionsMenuTarget = name
-        local menuHeight = 120
-        optionsMenu.Size = UDim2.new(0, 148, 0, menuHeight)
-
-        local absPos = anchorBtn.AbsolutePosition
-        local mfPos = mf.AbsolutePosition
-        local scale = math.max(uiScale.Scale, 0.01)
-        local localW = mf.Size.X.Offset
-        local localH = mf.Size.Y.Offset
-        local anchorX = (absPos.X - mfPos.X) / scale
-        local anchorY = (absPos.Y - mfPos.Y) / scale
-        local anchorH = anchorBtn.AbsoluteSize.Y / scale
-        local x = math.clamp(anchorX, 8, localW - 156)
-        local y = math.clamp(anchorY + anchorH + 4, 8, localH - menuHeight - 8)
-        optionsMenu.Position = UDim2.new(0, x, 0, y)
-        optionsMenuToken = optionsMenuToken + 1
-        optionsMenu.Visible = true
-        optionsMenu.BackgroundTransparency = 0.28
-        tween(optionsMenu, {BackgroundTransparency = 0}, 0.16)
-        optionsMenuBg.Visible = true
-        optionsScale.Scale = 0.92
-        animateOptionsScale(1, 0.18)
     end
+    buildOptionsMenu()
 
     pcall(function()
         selectTab(cupcakeActiveTab == "settings" and "settings" or "avatars",
