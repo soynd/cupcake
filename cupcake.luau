@@ -7802,10 +7802,13 @@ local function makeGui()
     bindCamera()
     cameraChangedConn = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera)
 
+    local circleGui
+
+    do
     local oldCircleGui = pg:FindFirstChild("CupcakeCircleGui")
     if oldCircleGui then oldCircleGui:Destroy() end
 
-    local circleGui = Instance.new("ScreenGui")
+    circleGui = Instance.new("ScreenGui")
     circleGui.Name = "CupcakeCircleGui"
     circleGui.ResetOnSpawn = false
     circleGui.IgnoreGuiInset = true
@@ -7910,7 +7913,9 @@ local function makeGui()
         tween(circleBtn, {Size = UDim2.new(0, 42, 0, 42)}, 0.12)
         tween(circleStroke, {Transparency = 0.85}, 0.12)
     end)
+    end
 
+    do
     local oldSnow = pg:FindFirstChild("CupcakeSnowGui")
     if oldSnow then oldSnow:Destroy() end
 
@@ -8022,8 +8027,13 @@ local function makeGui()
         end
         _G.CupcakeSnowConnection = nil
     end
+    end
 
-    local titleBar = Instance.new("Frame")
+    local titleBar, segButtons, segIndicator
+
+    do
+
+    titleBar = Instance.new("Frame")
     titleBar.Name = "TitleBar"
     titleBar.Size = UDim2.new(1, 0, 0, 48)
     titleBar.BackgroundTransparency = 1
@@ -8322,8 +8332,8 @@ local function makeGui()
     stroke(M3.GlassLine, 1, segControl, 0.9)
     frost(segControl, 10)
 
-    local segButtons = {}
-    local segIndicator = Instance.new("Frame")
+    segButtons = {}
+    segIndicator = Instance.new("Frame")
     segIndicator.Name = "Indicator"
     segIndicator.Size = UDim2.new(0.5, -6, 1, -6)
     segIndicator.Position = UDim2.new(0, 3, 0, 3)
@@ -8367,6 +8377,7 @@ local function makeGui()
 
     makeSeg("Avatars", 0)
     makeSeg("Settings", 1)
+    end
 
     local contentArea = Instance.new("Frame")
     contentArea.Name = "ContentArea"
@@ -8689,6 +8700,7 @@ local function makeGui()
     autoloadR6Btn.MouseButton1Click:Connect(function() toggleAutoloadPopup("autoloadR6") end)
     autoloadBg.MouseButton1Click:Connect(closeAutoloadPopup)
 
+    do
     local settingsRow = Instance.new("Frame")
     settingsRow.Name = "Row_KeepOnRespawn"
     settingsRow.Size = UDim2.new(1, -8, 0, 48)
@@ -9618,6 +9630,7 @@ local function makeGui()
 
     makeLinkRow("Row_GitHub", "GitHub", "https://github.com/soynd/cupcake", 792, "github", "Opening GitHub in your browser")
     makeLinkRow("Row_Discord", "Discord", "https://discord.gg/PQtGHe9Gaw", 846, "discord", "Opening Discord in your browser")
+    end
 
     local function createAvatarGridCard(name, data, order)
         local card = Instance.new("Frame")
@@ -11395,3 +11408,4 @@ end
 end
 
 CupcakePart2()
+print("fixed for delta executor ngl it is the worst experience i even had so far")
