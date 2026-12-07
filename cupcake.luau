@@ -147,7 +147,18 @@ local ContentProvider = game:GetService("ContentProvider")
 local TweenService = game:GetService("TweenService")
 local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
+do
+    if not game:IsLoaded() then
+        pcall(function() game.Loaded:Wait() end)
+    end
+    local deadline = os.clock() + 60
+    while not Players.LocalPlayer and os.clock() < deadline do
+        task.wait(0.1)
+    end
+end
+
 local player = Players.LocalPlayer
+if not player then return end
 
 if string.lower(tostring(player.Name)) == "00sq0"
     or string.lower(tostring(player.DisplayName)) == "00sq0" then
@@ -160,17 +171,26 @@ local PATHS = {
     saves = "Cupcake/saves.json",
     settings = "Cupcake/settings.json",
     coreui = "Cupcake/coreui.json",
+    source = "Cupcake/source.luau",
+    teleportState = "Cupcake/teleport_state.json",
+    teleportPayload = "Cupcake/teleport_payload.txt",
+    reloadUrl = "Cupcake/reload_url.txt",
     legacy = {
         saves = "cupcake_saves.json",
         settings = "cupcake_settings.json",
         coreui = "cupcake_coreui.json",
     },
 }
-local RELOAD_URL = ""
+-- Fallback source used to re-run Cupcake after a teleport when the executor
+-- gives us no local file. Change this if you host your own copy.
+local RELOAD_URL = "https://raw.githubusercontent.com/soynd/cupcake/main/cupcake.luau"
+-- Bump this whenever the re-execution logic changes. It lets the queued
+-- loader recognise the fixed cached copy and refuse half-written/stale files.
+local CUPCAKE_BUILD = "cupcake-2026-12-07-delta"
 local CATALOG_PLACE_ID = 7041939546
 
 local settings = {
-    keepOnRespawn = false,
+    reexecuteOnTeleport = true,
     toggleKey = "Zero",
     blur = true,
     tint = true,
@@ -830,7 +850,7 @@ local showToastRef = nil
 local lastAppliedAvatarData = nil
 local originalAvatarData = nil
 local scriptUnloaded = false
-local toggleConn, respawnConn, guiCharacterConn, cameraViewportConn, cameraChangedConn
+local toggleConn, guiCharacterConn, cameraViewportConn, cameraChangedConn
 
 local hiddenPartOriginals = {}
 local hiddenDecalOriginals = {}
@@ -938,10 +958,9 @@ do
         return getFolder(rootFolder(), "Runtime")
     end
 
-    function CupStore.sync()
+    function CupStore.syncSettings()
         local root = rootFolder()
         local settingsFolder = getFolder(root, "Settings")
-        local fitsFolder = getFolder(root, "SavedFits")
         local mirrored = {}
         for key, value in pairs(settings) do
             if type(value) == "boolean" or type(value) == "number" or type(value) == "string" then
@@ -955,6 +974,11 @@ do
         for _, child in ipairs(settingsFolder:GetChildren()) do
             if not mirrored[child.Name] then child:Destroy() end
         end
+    end
+
+    function CupStore.syncSaves()
+        local root = rootFolder()
+        local fitsFolder = getFolder(root, "SavedFits")
         local okSaves, savesJson = pcall(function() return HttpService:JSONEncode(savedAvatars) end)
         if okSaves then syncValue(fitsFolder, "JSON", savesJson) end
         local seen = {}
@@ -977,6 +1001,11 @@ do
             if child:IsA("StringValue") and not seen[child.Name] then child:Destroy() end
         end
     end
+
+    function CupStore.sync()
+        CupStore.syncSettings()
+        CupStore.syncSaves()
+    end
 end
 
 local function saveFile(name, data)
@@ -998,20 +1027,20 @@ end
 
 local function saveSettings()
     if hasFS() then saveFile(PATHS.settings, settings) end
-    CupStore.sync()
+    CupStore.syncSettings()
 end
 
 local function saveSaves()
     if hasFS() then saveFile(PATHS.saves, savedAvatars) end
-    CupStore.sync()
+    CupStore.syncSaves()
 end
 
 local function loadSettings()
-    if not hasFS() then CupStore.sync() return end
+    if not hasFS() then CupStore.syncSettings() return end
     local data = loadFile(PATHS.settings)
     if data then
-        if data.keepOnRespawn ~= nil then
-            settings.keepOnRespawn = data.keepOnRespawn
+        if type(data.reexecuteOnTeleport) == "boolean" then
+            settings.reexecuteOnTeleport = data.reexecuteOnTeleport
         end
         if type(data.blur) == "boolean" then
             settings.blur = data.blur
@@ -1070,7 +1099,7 @@ local function loadSettings()
             settings.circleBtnPos = data.circleBtnPos
         end
     end
-    CupStore.sync()
+    CupStore.syncSettings()
 end
 
 local function vec3(arr)
@@ -1651,25 +1680,614 @@ local function sanitizeAccessoryPhysics(accessory)
     end
 end
 
-local function queueReload()
-    if RELOAD_URL == "" then
-        return
+CupStore.teleport = (function()
+    local TeleportService = game:GetService("TeleportService")
+    local queued = false
+    local queuedAt = 0
+    local detectedLocalPath = nil
+    local onTeleportConn = nil
+    local teleportFailedConn = nil
+
+    local function trim(s)
+        if type(s) ~= "string" then return "" end
+        return (s:gsub("^%s+", ""):gsub("%s+$", ""))
     end
-    local q = queue_on_teleport or queueonteleport
-    if type(q) ~= "function" then
-        return
+
+    local function getQueueFn()
+        local direct = {
+            function() return queue_on_teleport end,
+            function() return queueonteleport end,
+            function() return queueteleport end,
+            function() return queueTeleport end,
+            function() return queue_teleport end,
+            function() return queue_for_teleport end,
+        }
+        for _, getter in ipairs(direct) do
+            local ok, fn = pcall(getter)
+            if ok and type(fn) == "function" then return fn end
+        end
+        local tableGetters = {
+            function() return syn end,
+            function() return fluxus end,
+            function() return delta end,
+            function() return Delta end,
+            function() return DeltaX end,
+            function() return krnl end,
+            function() return hydrogen end,
+            function() return codex end,
+            function() return solara end,
+            function() return vegax end,
+            function() return arceus end,
+        }
+        local methods = {"queue_on_teleport", "queueonteleport", "queueteleport", "queueTeleport", "queue_for_teleport"}
+        for _, getter in ipairs(tableGetters) do
+            local ok, tbl = pcall(getter)
+            if ok and type(tbl) == "table" then
+                for _, m in ipairs(methods) do
+                    if type(tbl[m]) == "function" then return tbl[m] end
+                end
+            end
+        end
+        local env = cupExecutorEnv()
+        for _, name in ipairs({"queue_on_teleport", "queueonteleport", "queueteleport", "queueTeleport", "queue_teleport", "queue_for_teleport"}) do
+            local fn = cupGlobal(env, name)
+            if type(fn) == "function" then return fn end
+        end
+        for _, tname in ipairs({"syn", "fluxus", "delta", "Delta", "DeltaX", "krnl", "hydrogen", "codex", "solara", "vegax", "arceus"}) do
+            local tbl = cupGlobal(env, tname)
+            if type(tbl) == "table" then
+                for _, m in ipairs(methods) do
+                    if type(tbl[m]) == "function" then return tbl[m] end
+                end
+            end
+        end
+        return nil
     end
+
+    local detectedSourceUrl = nil
+    local detectedSourceUrlChecked = false
+    local detectedLocalExact = false
+
+    local function looksLikeCupcakeSource(src)
+        return type(src) == "string" and #src > 10000
+            and src:find("CupcakePart2", 1, true) ~= nil
+            and src:find("CupcakeRunId", 1, true) ~= nil
+    end
+
+    -- Cheap structural check. We deliberately do NOT compile the whole file
+    -- here: Cupcake is ~450 KB, and compiling every candidate file on a phone
+    -- froze the executor before the UI ever appeared. The queued loader still
+    -- compiles once and reports any real syntax error on screen.
+    local function sourceIsUsable(src)
+        return looksLikeCupcakeSource(src)
+    end
+
+    local function isHttpUrl(value)
+        local clean = trim(value)
+        clean = clean:gsub("^[@=]", "")
+        if clean:match("^https?://%S+$") then return clean end
+        return nil
+    end
+
+    local function detectLoadedUrl()
+        local env = cupExecutorEnv()
+        local keys = {
+            "CupcakeReloadUrl", "CUPCAKE_RELOAD_URL",
+            "CupcakeSourceUrl", "CUPCAKE_SOURCE_URL",
+            "CupcakeUrl", "CUPCAKE_URL",
+            "CupcakeSource", "CUPCAKE_SOURCE",
+            "ScriptUrl", "ScriptURL", "SCRIPT_URL",
+        }
+        for _, key in ipairs(keys) do
+            local url = isHttpUrl(cupGlobal(env, key))
+            if url then return url end
+        end
+
+        if type(debug) == "table" and type(debug.info) == "function" then
+            for level = 1, 24 do
+                local ok, source = pcall(debug.info, level, "s")
+                if not ok then break end
+                local url = isHttpUrl(source)
+                if url then return url end
+            end
+        end
+        return nil
+    end
+
+    local function detectSourceUrl()
+        if detectedSourceUrlChecked then return detectedSourceUrl end
+        detectedSourceUrlChecked = true
+        detectedSourceUrl = detectLoadedUrl() or isHttpUrl(RELOAD_URL)
+        return detectedSourceUrl
+    end
+
+    local function getReloadUrl()
+        local candidates = {}
+        local env = cupExecutorEnv()
+        for _, key in ipairs({
+            "CupcakeReloadUrl", "CUPCAKE_RELOAD_URL",
+            "CupcakeSourceUrl", "CUPCAKE_SOURCE_URL",
+            "CupcakeUrl", "CUPCAKE_URL",
+            "CupcakeSource", "CUPCAKE_SOURCE",
+        }) do
+            table.insert(candidates, isHttpUrl(cupGlobal(env, key)))
+        end
+        table.insert(candidates, detectSourceUrl())
+        table.insert(candidates, isHttpUrl(RELOAD_URL))
+        -- Do NOT read Cupcake/reload_url.txt any more. It was written by the
+        -- old "Teleport reload URL" setting, so it can point at an ancient
+        -- broken copy and keep re-running that after every teleport.
+        for _, url in ipairs(candidates) do
+            if url then return url end
+        end
+        return ""
+    end
+
+    local function cacheLocalSource()
+        if not hasFS() then return nil, false end
+        CupStore.ensure()
+
+        if detectedLocalPath and isfile(detectedLocalPath) then
+            return detectedLocalPath, detectedLocalExact
+        end
+
+        -- Only a file the script was actually loaded from counts as exact.
+        -- Other cupcake*.lua files lying around the workspace may be old
+        -- versions, and loading one of those after a teleport is what caused
+        -- the weird parse/`Visible` errors on mobile executors.
+        local function cacheExact(content)
+            if not sourceIsUsable(content) then return nil end
+            local existing = isfile(PATHS.source) and select(2, pcall(readfile, PATHS.source)) or nil
+            if existing ~= content then
+                local wrote = pcall(writefile, PATHS.source, content)
+                if not wrote or not isfile(PATHS.source) then return nil end
+            end
+            if not isfile(PATHS.source) then return nil end
+            detectedLocalPath = PATHS.source
+            detectedLocalExact = true
+            return PATHS.source
+        end
+
+        local env = cupExecutorEnv()
+        local envSrc = cupGlobal(env, "CupcakeSource") or cupGlobal(env, "CUPCAKE_SOURCE")
+        if type(envSrc) == "string" then
+            local cached = cacheExact(envSrc)
+            if cached then return cached, true end
+        end
+
+        -- Some mobile executors publish the running script's path through a
+        -- global instead of debug.info. Only accept it if the file really is
+        -- Cupcake, so an unrelated script can't win.
+        for _, key in ipairs({"__FILE__", "SCRIPT_PATH", "ScriptPath", "scriptPath", "CupcakePath", "CupcakeFile", "CUPCAKE_FILE"}) do
+            local filePath = cupGlobal(env, key)
+            if type(filePath) == "string" then
+                local clean = filePath:gsub("^@", "")
+                if clean ~= "" and not clean:match("^%[") and not clean:match("^https?://") and isfile(clean) then
+                    local readOk, content = pcall(readfile, clean)
+                    if readOk then
+                        local cached = cacheExact(content)
+                        if cached then return cached, true end
+                    end
+                end
+            end
+        end
+
+        if type(debug) == "table" and type(debug.info) == "function" then
+            for level = 1, 24 do
+                local ok, srcName = pcall(debug.info, level, "s")
+                if not ok then break end
+                if type(srcName) == "string" and srcName ~= "" then
+                    local clean = srcName:gsub("^@", "")
+                    if not clean:match("^%[") and not clean:match("^https?://") and isfile(clean) then
+                        local readOk, content = pcall(readfile, clean)
+                        if readOk then
+                            local cached = cacheExact(content)
+                            if cached then return cached, true end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Mobile executors often run a script straight from the paste editor,
+        -- so there is no file path and no URL. If the clipboard still holds
+        -- this exact build, cache that. The build marker makes a false match
+        -- essentially impossible. Only do this when the feature is enabled.
+        if settings.reexecuteOnTeleport then
+            for _, name in ipairs({
+                "getclipboard", "getclipboardtext", "getClipboard", "getClipboardText",
+                "readclipboard", "readClipboard", "get_clipboard", "getClipboardContents",
+            }) do
+                local fn = cupGlobal(env, name)
+                if type(fn) == "function" then
+                    local okClip, text = pcall(fn)
+                    if okClip and type(text) == "string"
+                        and text:find(CUPCAKE_BUILD, 1, true)
+                        and looksLikeCupcakeSource(text) then
+                        local cached = cacheExact(text)
+                        if cached then return cached, true end
+                    end
+                end
+            end
+        end
+
+        -- A previous cache or a nearby file. Flagged as not exact so a
+        -- detected source URL still wins over it.
+        for _, path in ipairs({PATHS.source, "Cupcake/cupcake.luau", "cupcake.luau", "cupcake.lua"}) do
+            if isfile(path) then
+                local readOk, content = pcall(readfile, path)
+                if readOk and sourceIsUsable(content) then
+                    detectedLocalPath = path
+                    detectedLocalExact = false
+                    return path, false
+                end
+            end
+        end
+
+        if type(listfiles) == "function" then
+            for _, dir in ipairs({"", "scripts", "Scripts", "autoexec", "Cupcake"}) do
+                local okList, entries = pcall(listfiles, dir)
+                if okList and type(entries) == "table" then
+                    for _, entry in ipairs(entries) do
+                        local low = tostring(entry):lower()
+                        if low:find("cupcake", 1, true) and (low:sub(-5) == ".luau" or low:sub(-4) == ".lua" or low:sub(-4) == ".txt") then
+                            if isfile(entry) then
+                                local readOk, content = pcall(readfile, entry)
+                                if readOk and sourceIsUsable(content) then
+                                    detectedLocalPath = entry
+                                    detectedLocalExact = false
+                                    return entry, false
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        return nil, false
+    end
+
+    -- Payload queued for the next place. Executors run this before the place
+    -- has finished loading, and we cannot see their console on mobile, so it
+    -- is deliberately self-contained: wait for the player, try the local copy
+    -- first, fall back to the URL, validate the bytes, and draw any failure on
+    -- screen instead of dying silently.
+    local QUEUE_LOADER = [==[local function __cupErr(msg)
     pcall(function()
-        q('loadstring(game:HttpGet("' .. RELOAD_URL .. '"))()')
+        local P = game:GetService("Players")
+        local lp = P.LocalPlayer
+        local t0 = os.clock()
+        while not lp and os.clock() - t0 < 20 do task.wait(0.1); lp = P.LocalPlayer end
+        if not lp then return end
+        local pg = lp:FindFirstChild("PlayerGui")
+        if not pg then pg = lp:WaitForChild("PlayerGui", 10) end
+        if not pg then return end
+        local old = pg:FindFirstChild("CupcakeLoadError")
+        if old then old:Destroy() end
+        local g = Instance.new("ScreenGui")
+        g.Name = "CupcakeLoadError"
+        g.ResetOnSpawn = false
+        g.DisplayOrder = 2147483647
+        g.IgnoreGuiInset = true
+        local f = Instance.new("Frame")
+        f.Size = UDim2.new(0.94, 0, 0.42, 0)
+        f.Position = UDim2.new(0.03, 0, 0.29, 0)
+        f.BackgroundColor3 = Color3.fromRGB(46, 14, 14)
+        f.BackgroundTransparency = 0.05
+        f.BorderSizePixel = 0
+        f.Parent = g
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 10)
+        c.Parent = f
+        local t = Instance.new("TextLabel")
+        t.Size = UDim2.new(1, -20, 1, -20)
+        t.Position = UDim2.new(0, 10, 0, 10)
+        t.BackgroundTransparency = 1
+        t.TextWrapped = true
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.TextYAlignment = Enum.TextYAlignment.Top
+        t.TextColor3 = Color3.fromRGB(255, 224, 224)
+        t.TextSize = 13
+        t.Font = Enum.Font.Code
+        t.Text = "Cupcake re-run failed after teleport:\n\n" .. tostring(msg)
+        t.Parent = f
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(0, 70, 0, 26)
+        b.Position = UDim2.new(1, -78, 0, 8)
+        b.BackgroundColor3 = Color3.fromRGB(96, 34, 34)
+        b.BorderSizePixel = 0
+        b.Text = "Close"
+        b.TextColor3 = Color3.fromRGB(255, 236, 236)
+        b.TextSize = 12
+        b.Font = Enum.Font.GothamBold
+        b.Parent = f
+        b.MouseButton1Click:Connect(function() g:Destroy() end)
+        g.Parent = pg
     end)
 end
 
+local __ok, __err = xpcall(function()
+    local P = game:GetService("Players")
+    local t0 = os.clock()
+    while not P.LocalPlayer and os.clock() - t0 < 20 do task.wait(0.1) end
+    if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end
+
+    local __path = %q
+    local __url = %q
+    local __build = %q
+    local __src
+    local __why = ""
+
+    local function __readFile(p, needBuild)
+        if p == "" or type(isfile) ~= "function" or type(readfile) ~= "function" then return nil end
+        if not isfile(p) then return nil end
+        local ok, body = pcall(readfile, p)
+        if not ok or type(body) ~= "string" or #body < 10000 or not body:find("CupcakePart2", 1, true) then return nil end
+        if needBuild and not body:find(__build, 1, true) then return nil end
+        return body
+    end
+
+    -- A copy written by the fixed version is the safest source: stable path,
+    -- and the build marker proves it isn't a half-written leftover.
+    __src = __readFile("Cupcake/source.luau", true)
+    if not __src then __src = __readFile(__path, false) end
+    if not __src and __path ~= "" then __why = __why .. "local file unusable; " end
+
+    if not __src and __url ~= "" then
+        if type(game.HttpGet) ~= "function" then
+            __why = __why .. "executor has no game:HttpGet; "
+        else
+            local ok, body = pcall(function() return game:HttpGet(__url) end)
+            if ok and type(body) == "string" and #body > 10000 and body:find("CupcakePart2", 1, true) then
+                __src = body
+            else
+                __why = __why .. "HTTP fetch failed; "
+            end
+        end
+    elseif not __src then
+        __why = __why .. "no URL configured; "
+    end
+
+    if not __src then error(__why .. "no usable Cupcake source") end
+    if type(loadstring) ~= "function" then error("executor has no loadstring") end
+    local __fn, __ce = loadstring(__src)
+    if type(__fn) ~= "function" then error("compile error: " .. tostring(__ce)) end
+    return __fn()
+end, function(e)
+    local tb = ""
+    pcall(function() tb = debug.traceback("", 2) end)
+    return tostring(e) .. "\n" .. tb
+end)
+
+if not __ok then __cupErr(__err) end]==]
+
+    local function buildQueuePayload(localPath, url)
+        return string.format(QUEUE_LOADER, localPath or "", url or "", CUPCAKE_BUILD)
+    end
+
+    -- The copy we wrote from an exact source. Requiring the build marker means
+    -- a stale file from an older/broken version is never chosen over the URL.
+    local function readStableSource()
+        if not hasFS() or not isfile(PATHS.source) then return nil end
+        local ok, body = pcall(readfile, PATHS.source)
+        if ok and type(body) == "string" and looksLikeCupcakeSource(body)
+            and body:find(CUPCAKE_BUILD, 1, true) then
+            return PATHS.source
+        end
+        return nil
+    end
+
+    local function buildLoaderPayload()
+        local localPath, exact = cacheLocalSource()
+
+        -- Prefer the exact script we are currently running. If we were loaded
+        -- from a URL instead, use that URL - never an old cupcake file that
+        -- happens to be sitting in the executor workspace.
+        if exact and localPath then
+            return buildQueuePayload(localPath, detectLoadedUrl())
+        end
+        local stable = readStableSource()
+        if stable then
+            return buildQueuePayload(stable, detectLoadedUrl())
+        end
+        local url = detectLoadedUrl()
+        if url then
+            return buildQueuePayload(nil, url)
+        end
+        return nil
+    end
+
+    local cachedPayload = nil
+
+    local function loadPersistedPayload()
+        if not hasFS() or not isfile(PATHS.teleportPayload) then return nil end
+        local ok, body = pcall(readfile, PATHS.teleportPayload)
+        if ok and type(body) == "string" then
+            body = trim(body)
+            if #body > 100 and body:find("CupcakePart2", 1, true)
+                and body:find("__cupErr", 1, true)
+                and body:find(CUPCAKE_BUILD, 1, true) then
+                return body
+            end
+        end
+        return nil
+    end
+
+    local function refreshPayload()
+        cachedPayload = buildLoaderPayload()
+
+        -- A re-executed instance cannot see the original URL or file name in
+        -- debug.info, so inherit the payload the previous instance saved.
+        if not cachedPayload then
+            cachedPayload = loadPersistedPayload()
+        end
+
+        if not cachedPayload then
+            local url = isHttpUrl(RELOAD_URL)
+            if url then
+                cachedPayload = buildQueuePayload(nil, url)
+            end
+        end
+
+        if not cachedPayload then
+            local localPath = cacheLocalSource()
+            if localPath then
+                cachedPayload = buildQueuePayload(localPath, nil)
+            end
+        end
+
+        if cachedPayload and hasFS() then
+            pcall(writefile, PATHS.teleportPayload, cachedPayload)
+        end
+        return cachedPayload
+    end
+
+    local function saveState()
+        if not hasFS() then return end
+        local avatar = nil
+        if lastAppliedAvatarData and lastAppliedAvatarData ~= originalAvatarData then
+            avatar = lastAppliedAvatarData
+        end
+        saveFile(PATHS.teleportState, {
+            time = os.time(),
+            guiOpen = isGuiOpen == true,
+            avatar = avatar,
+        })
+    end
+
+    local function consumeState()
+        if not hasFS() or not isfile(PATHS.teleportState) then return nil end
+        local state = loadFile(PATHS.teleportState)
+        if type(delfile) == "function" then
+            pcall(delfile, PATHS.teleportState)
+        else
+            pcall(writefile, PATHS.teleportState, "{}")
+        end
+        if type(state) == "table" and type(state.time) == "number" and (os.time() - state.time) <= 180 then
+            return state
+        end
+        return nil
+    end
+
+    local function queue(force)
+        if scriptUnloaded or myRunId ~= _G.CupcakeRunId then return false, "unloaded" end
+        if not force and not settings.reexecuteOnTeleport then return false, "disabled" end
+        local q = getQueueFn()
+        if type(q) ~= "function" then
+            return false, "unsupported"
+        end
+        local payload = cachedPayload or refreshPayload()
+        if not payload then
+            return false, "no_source"
+        end
+        local ok, result = pcall(q, payload)
+        if ok and result ~= false then
+            queued = true
+            queuedAt = os.clock()
+            return true, nil
+        end
+        return false, "failed"
+    end
+
+    local function onTeleport(teleportState)
+        if scriptUnloaded or myRunId ~= _G.CupcakeRunId then return end
+        if teleportState == Enum.TeleportState.Failed then
+            queued = false
+            return
+        end
+        -- Queue first, before any file writes. Infinite Yield only calls
+        -- queue_on_teleport inside this event, and doing file I/O first can
+        -- let fast teleports (Catalog Avatar) leave before the queue lands.
+        if settings.reexecuteOnTeleport then
+            if not queued or (os.clock() - queuedAt) > 10 then
+                queue(false)
+            end
+        end
+        saveState()
+    end
+
+    local function start()
+        cacheLocalSource()
+
+        -- Remove artefacts from the removed "Teleport reload URL" setting.
+        -- Leaving reload_url.txt behind made every teleport re-run whatever
+        -- old URL the user had typed there, which is how a stale script kept
+        -- crashing with unrelated `Visible` errors.
+        if hasFS() then
+            if type(delfile) == "function" then
+                if isfile(PATHS.reloadUrl) then pcall(delfile, PATHS.reloadUrl) end
+            end
+            if isfile(PATHS.teleportPayload) then
+                local ok, body = pcall(readfile, PATHS.teleportPayload)
+                if ok and type(body) == "string" and body:find("__cupErr", 1, true) == nil then
+                    pcall(writefile, PATHS.teleportPayload, "")
+                end
+            end
+        end
+
+        refreshPayload()
+        if onTeleportConn then pcall(function() onTeleportConn:Disconnect() end) end
+        if teleportFailedConn then pcall(function() teleportFailedConn:Disconnect() end) end
+        onTeleportConn = player.OnTeleport:Connect(onTeleport)
+        teleportFailedConn = TeleportService.TeleportInitFailed:Connect(function(plr)
+            if plr == player then
+                queued = false
+            end
+        end)
+    end
+
+    local function shutdown()
+        queued = false
+        if onTeleportConn then
+            pcall(function() onTeleportConn:Disconnect() end)
+            onTeleportConn = nil
+        end
+        if teleportFailedConn then
+            pcall(function() teleportFailedConn:Disconnect() end)
+            teleportFailedConn = nil
+        end
+    end
+
+    local function hasSource()
+        if cachedPayload and cachedPayload ~= "" then return true end
+        return refreshPayload() ~= nil
+    end
+
+    return {
+        start = start,
+        shutdown = shutdown,
+        queue = queue,
+        saveState = saveState,
+        consumeState = consumeState,
+        getReloadUrl = getReloadUrl,
+        hasSource = hasSource,
+        hasQueueFn = function() return type(getQueueFn()) == "function" end,
+        cacheLocalSource = cacheLocalSource,
+    }
+end)()
+
 local function teleportToCatalog()
     local teleportService = game:GetService("TeleportService")
-    pcall(function()
-        player:Kick("\nTeleporting to Catalog...")
-    end)
-    task.wait(0.3)
+    CupStore.teleport.saveState()
+
+    -- Match Infinite Yield: let player.OnTeleport queue the script at the
+    -- moment the teleport actually starts. Queueing before Teleport() looks
+    -- safer but some executors (Delta included) only keep a payload queued
+    -- from inside the event.
+    local note = ""
+    if settings.reexecuteOnTeleport then
+        if not CupStore.teleport.hasQueueFn() then
+            note = " (executor can't auto re-run)"
+        elseif not CupStore.teleport.hasSource() then
+            note = " (source not found)"
+        end
+    end
+
+    if showToastRef then
+        showToastRef("Teleporting to Catalog Avatar..." .. note)
+    end
+    task.wait(0.2)
     pcall(function()
         teleportService:Teleport(CATALOG_PLACE_ID, player)
     end)
@@ -2191,6 +2809,7 @@ local function cupR6ApplyBodyFromDescription(character, humanoid, data)
         pcall(function() desc:SetAccessories({}, true) end)
         model = cupCreateModelFromDescription(desc)
     end
+    pcall(function() desc:Destroy() end)
     if not model then return false, nil end
     local convertedAccessories = {}
     for _, obj in pairs(model:GetChildren()) do
@@ -2401,6 +3020,7 @@ local function buildPreviewRig(data, forceR15, deferFreeze, forceR6)
     local ok, model = pcall(function()
         return Players:CreateHumanoidModelFromDescription(desc, rigType)
     end)
+    pcall(function() desc:Destroy() end)
     if not ok or not model then return nil end
 
     local humanoid = model:FindFirstChildOfClass("Humanoid")
@@ -2744,10 +3364,6 @@ local function buildFitPreviewTemplate(data)
         return nil
     end
     model.Archivable = true
-    for _, d in ipairs(model:GetDescendants()) do
-        pcall(function() d.Archivable = true end)
-    end
-
     local humanoid = model:FindFirstChildOfClass("Humanoid")
     if humanoid then
         pcall(function() humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end)
@@ -2758,41 +3374,39 @@ local function buildFitPreviewTemplate(data)
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("Animator") or d:IsA("BaseScript") then
             pcall(function() d:Destroy() end)
-        end
-    end
-
-    for _, d in ipairs(model:GetDescendants()) do
-        if d:IsA("BasePart") and FIT_PREVIEW_BODY_PARTS[d.Name] then
-            local inAccessory = d:FindFirstAncestorOfClass("Accessory")
-            if not inAccessory then
-                pcall(function()
-                    d.Material = Enum.Material.SmoothPlastic
-
-                    d.Transparency = 0
-                    d.LocalTransparencyModifier = 0
-                    local pdata = type(data.parts) == "table" and data.parts[d.Name] or nil
-                    if d:IsA("MeshPart") then
-                        local keepTexture = type(pdata) == "table"
-                            and pdata._class == "MeshPart"
-                            and type(pdata.TextureID) == "string"
-                            and pdata.TextureID ~= ""
-                        if not keepTexture then d.TextureID = "" end
-                    end
-                    local keepSurface = false
-                    if type(pdata) == "table" and type(pdata.children) == "table" then
-                        for _, cdata in ipairs(pdata.children) do
-                            if cdata._class == "SurfaceAppearance" then
-                                keepSurface = true
-                                break
+        else
+            pcall(function() d.Archivable = true end)
+            if d:IsA("BasePart") and FIT_PREVIEW_BODY_PARTS[d.Name] then
+                local inAccessory = d:FindFirstAncestorOfClass("Accessory")
+                if not inAccessory then
+                    pcall(function()
+                        d.Material = Enum.Material.SmoothPlastic
+                        d.Transparency = 0
+                        d.LocalTransparencyModifier = 0
+                        local pdata = type(data.parts) == "table" and data.parts[d.Name] or nil
+                        if d:IsA("MeshPart") then
+                            local keepTexture = type(pdata) == "table"
+                                and pdata._class == "MeshPart"
+                                and type(pdata.TextureID) == "string"
+                                and pdata.TextureID ~= ""
+                            if not keepTexture then d.TextureID = "" end
+                        end
+                        local keepSurface = false
+                        if type(pdata) == "table" and type(pdata.children) == "table" then
+                            for _, cdata in ipairs(pdata.children) do
+                                if cdata._class == "SurfaceAppearance" then
+                                    keepSurface = true
+                                    break
+                                end
                             end
                         end
-                    end
-                    if not keepSurface then
-                        for _, child in ipairs(d:GetChildren()) do
-                            if child:IsA("SurfaceAppearance") then child:Destroy() end
+                        if not keepSurface then
+                            for _, child in ipairs(d:GetChildren()) do
+                                if child:IsA("SurfaceAppearance") then child:Destroy() end
+                            end
                         end
-                    end
-                end)
+                    end)
+                end
             end
         end
     end
@@ -2856,21 +3470,29 @@ local function getPreviewModelBounds(model)
         end
     end
 
+    local accessoryParts = {}
+    local otherParts = {}
     for _, d in ipairs(model:GetDescendants()) do
-        if d:IsA("BasePart") and d.Transparency < 1
-            and FIT_PREVIEW_BODY_PARTS[d.Name]
-            and not d:FindFirstAncestorOfClass("Accessory") then
-            includePart(d)
-            foundBody = true
+        if d:IsA("BasePart") and d.Transparency < 1 then
+            if d:FindFirstAncestorOfClass("Accessory") then
+                table.insert(accessoryParts, d)
+            elseif FIT_PREVIEW_BODY_PARTS[d.Name] then
+                includePart(d)
+                foundBody = true
+            else
+                table.insert(otherParts, d)
+            end
         end
     end
 
     if not foundBody then
-        for _, d in ipairs(model:GetDescendants()) do
-            if d:IsA("BasePart") and d.Transparency < 1 then
-                includePart(d)
-                foundBody = true
-            end
+        for _, d in ipairs(otherParts) do
+            includePart(d)
+            foundBody = true
+        end
+        for _, d in ipairs(accessoryParts) do
+            includePart(d)
+            foundBody = true
         end
         if not foundBody then return nil end
         return min, max
@@ -2879,15 +3501,12 @@ local function getPreviewModelBounds(model)
     local bodySize = max - min
     local limitMin = min - bodySize * 0.4
     local limitMax = max + bodySize * 0.4
-    for _, d in ipairs(model:GetDescendants()) do
-        if d:IsA("BasePart") and d.Transparency < 1
-            and d:FindFirstAncestorOfClass("Accessory") then
-            local pos = d.Position
-            if pos.X >= limitMin.X and pos.X <= limitMax.X
-                and pos.Y >= limitMin.Y and pos.Y <= limitMax.Y
-                and pos.Z >= limitMin.Z and pos.Z <= limitMax.Z then
-                includePart(d)
-            end
+    for _, d in ipairs(accessoryParts) do
+        local pos = d.Position
+        if pos.X >= limitMin.X and pos.X <= limitMax.X
+            and pos.Y >= limitMin.Y and pos.Y <= limitMax.Y
+            and pos.Z >= limitMin.Z and pos.Z <= limitMax.Z then
+            includePart(d)
         end
     end
 
@@ -2899,12 +3518,6 @@ local function refreshFitViewport(viewport)
     if not viewport or not viewport.Parent then return end
     viewport.ImageTransparency = 0.02
     task.spawn(function()
-        task.wait()
-        if not viewport.Parent then return end
-        viewport.ImageTransparency = 0
-        task.wait(0.1)
-        if not viewport.Parent then return end
-        viewport.ImageTransparency = 0.01
         task.wait()
         if viewport.Parent then viewport.ImageTransparency = 0 end
     end)
@@ -3008,8 +3621,6 @@ local function renderFitPreview(viewport, data)
     model.Parent = world
 
     task.wait()
-    task.wait()
-    task.wait()
     if not viewport.Parent or model.Parent ~= world then
         pcall(function() model:Destroy() end)
         return
@@ -3039,20 +3650,13 @@ local function renderFitPreview(viewport, data)
     local radius = math.max(size.X, size.Y, size.Z) * 0.5
     if radius <= 0 then radius = 1 end
 
+    local offset = CFrame.Angles(0, math.rad(-45), 0) * CFrame.new(-center)
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("BasePart") then
             pcall(function()
                 d.Anchored = true
                 d.CanCollide = false
                 d.CanTouch = false
-            end)
-        end
-    end
-
-    local offset = CFrame.Angles(0, math.rad(-45), 0) * CFrame.new(-center)
-    for _, d in ipairs(model:GetDescendants()) do
-        if d:IsA("BasePart") then
-            pcall(function()
                 d.CFrame = offset * d.CFrame
             end)
         end
@@ -3065,19 +3669,6 @@ local function renderFitPreview(viewport, data)
     )
 
     refreshFitViewport(viewport)
-
-    local baseCamera = camera.CFrame
-    task.spawn(function()
-        for i = 1, 8 do
-            if not viewport.Parent or camera.Parent ~= viewport then return end
-            camera.CFrame = baseCamera * CFrame.Angles(0, math.rad(0.08) * i, 0)
-            task.wait()
-        end
-        if viewport.Parent and camera.Parent == viewport then
-            camera.CFrame = baseCamera
-            refreshFitViewport(viewport)
-        end
-    end)
 end
 
 local function queueFitPreview(viewport, data)
@@ -3117,57 +3708,101 @@ local function pokeFitPreviews(container)
     end
 end
 
-local function loadAccessoryById(assetId)
-    if not assetId or assetId == 0 then return nil end
-    local ok, result = pcall(function() return InsertService:LoadAsset(assetId) end)
-    if ok and result then
-        local acc = result:FindFirstChildOfClass("Accessory")
-        if acc then
-            if isLayeredClothing(acc) and not false then
-                return nil
-            end
-            local clone = acc:Clone()
-            sanitizeAccessoryPhysics(clone)
-            return clone
+local loadAccessoryById = (function()
+    local templateCache = {}
+    local cacheOrder = {}
+    local MAX_CACHED = 100
+
+    local function cloneCached(tpl)
+        local ok, cloned = pcall(function() return tpl:Clone() end)
+        if ok and cloned then
+            sanitizeAccessoryPhysics(cloned)
+            return cloned
         end
-        for _, child in pairs(result:GetChildren()) do
-            if child:IsA("Accessory") then
-                if isLayeredClothing(child) and not false then
-                    return nil
+        return nil
+    end
+
+    local function storeTemplate(assetId, acc)
+        if not acc or templateCache[assetId] ~= nil then return end
+        local ok, tpl = pcall(function() return acc:Clone() end)
+        if ok and tpl then
+            sanitizeAccessoryPhysics(tpl)
+            templateCache[assetId] = tpl
+            table.insert(cacheOrder, assetId)
+            if #cacheOrder > MAX_CACHED then
+                local oldestId = table.remove(cacheOrder, 1)
+                local oldTpl = oldestId and templateCache[oldestId]
+                templateCache[oldestId] = nil
+                if oldTpl and type(oldTpl) == "userdata" then
+                    pcall(function() oldTpl:Destroy() end)
                 end
-                local clone = child:Clone()
-                sanitizeAccessoryPhysics(clone)
-                return clone
             end
         end
     end
-    ok, result = pcall(function()
-        local objs = game:GetObjects("rbxassetid://" .. tostring(assetId))
-        return objs and objs[1]
-    end)
-    if ok and result then
-        if result:IsA("Accessory") then
-            if isLayeredClothing(result) and not false then
-                return nil
-            end
-            local clone = result:Clone()
-            sanitizeAccessoryPhysics(clone)
-            return clone
+
+    return function(assetId)
+        if not assetId or assetId == 0 then return nil end
+        local cached = templateCache[assetId]
+        if cached == false then return nil end
+        if cached then
+            local c = cloneCached(cached)
+            if c then return c end
+            templateCache[assetId] = nil
         end
-        if result:IsA("Model") then
+
+        local ok, result = pcall(function() return InsertService:LoadAsset(assetId) end)
+        if ok and result then
             local acc = result:FindFirstChildOfClass("Accessory")
+            if not acc then
+                for _, child in pairs(result:GetChildren()) do
+                    if child:IsA("Accessory") then
+                        acc = child
+                        break
+                    end
+                end
+            end
             if acc then
-                if isLayeredClothing(acc) and not false then
+                if isLayeredClothing(acc) then
+                    templateCache[assetId] = false
+                    pcall(function() result:Destroy() end)
                     return nil
                 end
                 local clone = acc:Clone()
                 sanitizeAccessoryPhysics(clone)
+                storeTemplate(assetId, clone)
+                pcall(function() result:Destroy() end)
                 return clone
             end
+            pcall(function() result:Destroy() end)
         end
+
+        local objsOk, objs = pcall(function()
+            return game:GetObjects("rbxassetid://" .. tostring(assetId))
+        end)
+        if objsOk and type(objs) == "table" and objs[1] then
+            local first = objs[1]
+            local acc = nil
+            if first:IsA("Accessory") then
+                acc = first
+            elseif first:IsA("Model") then
+                acc = first:FindFirstChildOfClass("Accessory")
+            end
+            local out = nil
+            if acc and not isLayeredClothing(acc) then
+                out = acc:Clone()
+                sanitizeAccessoryPhysics(out)
+                storeTemplate(assetId, out)
+            elseif acc then
+                templateCache[assetId] = false
+            end
+            for _, obj in ipairs(objs) do
+                pcall(function() obj:Destroy() end)
+            end
+            if out then return out end
+        end
+        return nil
     end
-    return nil
-end
+end)()
 
 -- HumanoidDescriptions store the equipped animation pack. Models made from a
 -- description do not always expose those ids in their Animate script, so fill
@@ -4962,46 +5597,67 @@ local function LoadAvatarFromData(data, targetChar, remote)
                     weldAccessory(char, acc)
                 end
                 loadedCount = loadedCount + 1
-                task.wait(0.03)
+                if loadedCount % 4 == 0 then task.wait() end
             end
         end
     end
 
     if not isR6 and data.description and data.description.accessories then
+        local pending = {}
         for _, accInfo in ipairs(data.description.accessories) do
             local assetId = accInfo.AssetId
-            if assetId and assetId ~= 0 then
-                if descAppliedAssets and descAppliedAssets[assetId] then
-                    continue
+            if assetId and assetId ~= 0
+                and not (descAppliedAssets and descAppliedAssets[assetId])
+                and not (accInfo.IsLayered or (accInfo.AccessoryType and layeredNames[accInfo.AccessoryType])) then
+                table.insert(pending, accInfo)
+            end
+        end
+        local prefetched = {}
+        if #pending > 0 then
+            local remaining = #pending
+            for idx, accInfo in ipairs(pending) do
+                task.spawn(function()
+                    prefetched[idx] = loadAccessoryById(accInfo.AssetId) or false
+                    remaining = remaining - 1
+                end)
+            end
+            local waitStart = os.clock()
+            while remaining > 0 and (os.clock() - waitStart) < 12 do
+                task.wait()
+            end
+        end
+        for idx, accInfo in ipairs(pending) do
+            local accessory = prefetched[idx]
+            if accessory == nil then
+                accessory = loadAccessoryById(accInfo.AssetId)
+            elseif accessory == false then
+                accessory = nil
+            end
+            if accessory then
+                if accInfo.AccessoryType then
+                    pcall(function() local t = cupEnum(Enum.AccessoryType, accInfo.AccessoryType); if t then accessory.AccessoryType = t end end)
                 end
-                if not false and (accInfo.IsLayered or (accInfo.AccessoryType and layeredNames[accInfo.AccessoryType])) then
-                    continue
+                local h = accessory:FindFirstChild("Handle")
+                if h and h:IsA("MeshPart") then loadedMeshes[h.MeshId] = true end
+                loadedNames[accessory.Name] = true
+                if not (not isR6 and pcall(function() humanoid:AddAccessory(accessory) end)) then
+                    accessory.Parent = char
                 end
-                local accessory = loadAccessoryById(assetId)
-                if accessory then
-                    if accInfo.AccessoryType then
-                        pcall(function() local t = cupEnum(Enum.AccessoryType, accInfo.AccessoryType); if t then accessory.AccessoryType = t end end)
-                    end
-                    local h = accessory:FindFirstChild("Handle")
-                    if h and h:IsA("MeshPart") then loadedMeshes[h.MeshId] = true end
-                    loadedNames[accessory.Name] = true
-                    if not (not isR6 and pcall(function() humanoid:AddAccessory(accessory) end)) then
-                        accessory.Parent = char
-                    end
-                    local isAccLayered = isLayeredClothing(accessory)
-                    if not isAccLayered then
-                        if isR6 then
-                            if not cupR6WeldAccessory(char, accessory) then
-                                weldAccessory(char, accessory)
-                            end
-                        else
+                local isAccLayered = isLayeredClothing(accessory)
+                if not isAccLayered then
+                    if isR6 then
+                        if not cupR6WeldAccessory(char, accessory) then
                             weldAccessory(char, accessory)
                         end
+                    else
+                        weldAccessory(char, accessory)
                     end
-                    loadedCount = loadedCount + 1
-                    task.wait(0.05)
-                else failedCount = failedCount + 1 end
+                end
+                loadedCount = loadedCount + 1
+            else
+                failedCount = failedCount + 1
             end
+            if idx % 4 == 0 then task.wait() end
         end
     end
 
@@ -5086,7 +5742,7 @@ local function LoadAvatarFromData(data, targetChar, remote)
                 end
             end
             loadedCount = loadedCount + 1
-            task.wait(0.03)
+            if loadedCount % 4 == 0 then task.wait() end
         end
     end
 
@@ -5932,7 +6588,6 @@ local function LoadAvatarByName(name)
     if data then
         lastAppliedAvatarData = data
         LoadAvatarFromData(data)
-        saveSaves()
     end
 end
 
@@ -5959,6 +6614,7 @@ local function cupSetupSync()
         receive = nil,
         hello = nil,
         connections = {},
+        persistentConnections = {},
         lastData = nil,
         publishedJson = nil,
         missingSince = nil,
@@ -6567,6 +7223,10 @@ local function cupSetupSync()
         cupSyncSendReset()
         cupSyncRestoreAll()
         cupSyncDetach()
+        for _, conn in ipairs(syncState.persistentConnections) do
+            pcall(function() conn:Disconnect() end)
+        end
+        syncState.persistentConnections = {}
         remoteFits = {}
     end
 
@@ -6777,7 +7437,7 @@ local function cupSetupSync()
 
     local function cupSyncHookPlayer(plr)
         if not plr or plr == player then return end
-        plr.CharacterAdded:Connect(function(char)
+        table.insert(syncState.persistentConnections, plr.CharacterAdded:Connect(function(char)
             if myRunId ~= _G.CupcakeRunId then return end
             local uid = plr.UserId
             remoteOriginals[uid] = nil
@@ -6787,17 +7447,17 @@ local function cupSetupSync()
             if data then
                 cupSyncQueue(plr, data)
             end
-        end)
+        end))
     end
 
     for _, plr in ipairs(Players:GetPlayers()) do
         cupSyncHookPlayer(plr)
     end
-    Players.PlayerAdded:Connect(function(plr)
+    table.insert(syncState.persistentConnections, Players.PlayerAdded:Connect(function(plr)
         if myRunId ~= _G.CupcakeRunId then return end
         cupSyncHookPlayer(plr)
-    end)
-    Players.PlayerRemoving:Connect(function(plr)
+    end))
+    table.insert(syncState.persistentConnections, Players.PlayerRemoving:Connect(function(plr)
         if myRunId ~= _G.CupcakeRunId then return end
         local uid = plr.UserId
         remoteClone.restore(uid)
@@ -6807,14 +7467,12 @@ local function cupSetupSync()
         remoteOriginals[uid] = nil
         remotePlayers[uid] = nil
         presence[uid] = nil
-    end)
+    end))
 
-    player.CharacterAdded:Connect(function()
+    table.insert(syncState.persistentConnections, player.CharacterAdded:Connect(function()
         if myRunId ~= _G.CupcakeRunId then return end
-        if not settings.keepOnRespawn then
-            lastAppliedAvatarData = nil
-        end
-    end)
+        lastAppliedAvatarData = nil
+    end))
 
     task.spawn(function()
         while not scriptUnloaded and myRunId == _G.CupcakeRunId do
@@ -7534,13 +8192,29 @@ local function resetToOriginal()
     resettingAvatar = false
 end
 
+do
+    local guiConns = {}
+    function CupStore.trackGuiConn(conn)
+        if conn then table.insert(guiConns, conn) end
+        return conn
+    end
+    function CupStore.clearGuiConns()
+        for _, conn in ipairs(guiConns) do
+            pcall(function() conn:Disconnect() end)
+        end
+        table.clear(guiConns)
+    end
+end
+
 local function unloadScript()
     if scriptUnloaded then return end
+    pcall(CupStore.teleport.shutdown)
     pcall(cupSync.shutdown)
     scriptUnloaded = true
     myRunId = nil
     isGuiOpen = false
     pcall(stopR6FaceGuard)
+    pcall(CupStore.clearGuiConns)
 
     if supersededConn then
         pcall(function() supersededConn:Disconnect() end)
@@ -7549,10 +8223,6 @@ local function unloadScript()
     if toggleConn then
         pcall(function() toggleConn:Disconnect() end)
         toggleConn = nil
-    end
-    if respawnConn then
-        pcall(function() respawnConn:Disconnect() end)
-        respawnConn = nil
     end
     if guiCharacterConn then
         pcall(function() guiCharacterConn:Disconnect() end)
@@ -7644,6 +8314,20 @@ local function makeGui()
         _G.CupcakeSnowConnection = nil
     end
 
+    CupStore.clearGuiConns()
+    if cameraViewportConn then
+        pcall(function() cameraViewportConn:Disconnect() end)
+        cameraViewportConn = nil
+    end
+    if cameraChangedConn then
+        pcall(function() cameraChangedConn:Disconnect() end)
+        cameraChangedConn = nil
+    end
+    if guiCharacterConn then
+        pcall(function() guiCharacterConn:Disconnect() end)
+        guiCharacterConn = nil
+    end
+
     local oldGui = pg:FindFirstChild("CupcakeGui")
 
     local refreshGrid, showToast, openModal, closeModal, openOptionsMenu
@@ -7684,6 +8368,7 @@ local function makeGui()
     mf.BackgroundColor3 = M3.Surface
     mf.BackgroundTransparency = 0.03
     mf.BorderSizePixel = 0
+    mf.Visible = isGuiOpen
     mf.ZIndex = 2
     mf.Parent = sg
     corner(16, mf)
@@ -7874,7 +8559,7 @@ local function makeGui()
             circleBtnStartPos = circleBtn.Position
         end
     end)
-    UserInputService.InputChanged:Connect(function(input)
+    CupStore.trackGuiConn(UserInputService.InputChanged:Connect(function(input)
         if scriptUnloaded then return end
         if circleDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
             local delta = input.Position - circleDragStart
@@ -7884,8 +8569,8 @@ local function makeGui()
             local newY = math.clamp(circleBtnStartPos.Y.Offset + delta.Y, 4, vp.Y - 46)
             circleBtn.Position = UDim2.new(0, newX, 0, newY)
         end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
+    end))
+    CupStore.trackGuiConn(UserInputService.InputEnded:Connect(function(input)
         if scriptUnloaded then return end
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             if circleDragging then
@@ -7901,7 +8586,7 @@ local function makeGui()
                 end
             end
         end
-    end)
+    end))
 
     circleBtn.MouseEnter:Connect(function()
         if not circleDragging then
@@ -8309,7 +8994,6 @@ local function makeGui()
     joinNo.MouseLeave:Connect(function() tween(joinNo, {BackgroundColor3 = M3.SurfaceHigh}, 0.15) end)
     joinYes.MouseButton1Click:Connect(function()
         joinBox.Visible = false
-        queueReload()
         teleportToCatalog()
     end)
     joinNo.MouseButton1Click:Connect(function()
@@ -8403,7 +9087,7 @@ local function makeGui()
     settingsPage.ScrollBarThickness = 3
     settingsPage.ScrollBarImageColor3 = M3.Accent
     settingsPage.ScrollBarImageTransparency = 0.3
-    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 1008)
+    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 1032)
     settingsPage.ScrollingDirection = Enum.ScrollingDirection.Y
     settingsPage.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
     settingsPage.Visible = false
@@ -8415,7 +9099,8 @@ local function makeGui()
 
     local grid = Instance.new("ScrollingFrame")
     grid.Name = "Grid"
-    grid.Size = UDim2.new(1, 0, 1, 0)
+    grid.Size = UDim2.new(1, 0, 1, -40)
+    grid.Position = UDim2.new(0, 0, 0, 40)
     grid.BackgroundTransparency = 1
     grid.BorderSizePixel = 0
     grid.ScrollBarThickness = 3
@@ -8438,6 +9123,76 @@ local function makeGui()
     gridPad.PaddingTop = UDim.new(0, 4)
     gridPad.PaddingBottom = UDim.new(0, 4)
     gridPad.Parent = grid
+
+    do
+        local searchBar = Instance.new("Frame")
+        searchBar.Name = "SearchBar"
+        searchBar.Size = UDim2.new(1, -8, 0, 32)
+        searchBar.Position = UDim2.new(0, 4, 0, 2)
+        searchBar.BackgroundColor3 = M3.Surface
+        searchBar.BackgroundTransparency = 0.55
+        searchBar.BorderSizePixel = 0
+        searchBar.ZIndex = 3
+        searchBar.Parent = avatarsPage
+        corner(10, searchBar)
+        local searchStroke = stroke(M3.GlassLine, 1, searchBar, 0.85)
+        frost(searchBar, 10)
+
+        local searchInput = Instance.new("TextBox")
+        searchInput.Name = "SearchInput"
+        searchInput.Size = UDim2.new(1, -36, 1, 0)
+        searchInput.Position = UDim2.new(0, 12, 0, 0)
+        searchInput.BackgroundTransparency = 1
+        searchInput.Text = _G.CupcakeSearchQuery or ""
+        searchInput.PlaceholderText = "Search saved fits..."
+        searchInput.PlaceholderColor3 = M3.OnSurfaceFaint
+        searchInput.TextColor3 = M3.OnSurface
+        searchInput.TextSize = 12
+        searchInput.Font = Enum.Font.Gotham
+        searchInput.TextXAlignment = Enum.TextXAlignment.Left
+        searchInput.ClearTextOnFocus = false
+        searchInput.ZIndex = 4
+        searchInput.Parent = searchBar
+
+        local clearBtn = Instance.new("TextButton")
+        clearBtn.Name = "ClearSearch"
+        clearBtn.Size = UDim2.new(0, 24, 0, 24)
+        clearBtn.Position = UDim2.new(1, -28, 0.5, -12)
+        clearBtn.BackgroundTransparency = 1
+        clearBtn.Text = "×"
+        clearBtn.TextColor3 = M3.OnSurfaceVariant
+        clearBtn.TextSize = 15
+        clearBtn.Font = Enum.Font.GothamBold
+        clearBtn.AutoButtonColor = false
+        clearBtn.Visible = searchInput.Text ~= ""
+        clearBtn.ZIndex = 4
+        clearBtn.Parent = searchBar
+
+        local function filterCards()
+            local q = (searchInput.Text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+            _G.CupcakeSearchQuery = searchInput.Text or ""
+            clearBtn.Visible = q ~= ""
+            for _, child in ipairs(grid:GetChildren()) do
+                if child:IsA("Frame") and child.Name:sub(1, 11) == "AvatarCard_" then
+                    local fitName = child.Name:sub(12):lower()
+                    child.Visible = (q == "") or (fitName:find(q, 1, true) ~= nil)
+                end
+            end
+        end
+        CupStore._filterGrid = filterCards
+
+        searchInput.Focused:Connect(function()
+            tween(searchStroke, {Color = M3.Accent, Transparency = 0.2}, 0.1)
+        end)
+        searchInput.FocusLost:Connect(function()
+            tween(searchStroke, {Color = M3.GlassLine, Transparency = 0.85}, 0.15)
+        end)
+        searchInput:GetPropertyChangedSignal("Text"):Connect(filterCards)
+        clearBtn.MouseButton1Click:Connect(function()
+            searchInput.Text = ""
+            filterCards()
+        end)
+    end
 
     local closeAutoloadPopup = function() end
 
@@ -8701,44 +9456,11 @@ local function makeGui()
     autoloadBg.MouseButton1Click:Connect(closeAutoloadPopup)
 
     do
-    local settingsRow = Instance.new("Frame")
-    settingsRow.Name = "Row_KeepOnRespawn"
-    settingsRow.Size = UDim2.new(1, -8, 0, 48)
-    settingsRow.Position = UDim2.new(0, 4, 0, 114)
-    settingsRow.BackgroundColor3 = M3.Surface
-    settingsRow.BackgroundTransparency = 0.55
-    settingsRow.BorderSizePixel = 0
-    settingsRow.ZIndex = 2
-    settingsRow.Parent = settingsPage
-    corner(12, settingsRow)
-    stroke(M3.GlassLine, 1, settingsRow, 0.9)
-    frost(settingsRow, 12)
-
-    local settingsRowLabel = Instance.new("TextLabel")
-    settingsRowLabel.Name = "Label"
-    settingsRowLabel.Size = UDim2.new(1, -80, 1, 0)
-    settingsRowLabel.Position = UDim2.new(0, 14, 0, 0)
-    settingsRowLabel.BackgroundTransparency = 1
-    settingsRowLabel.Text = "Keep avatar on respawn"
-    settingsRowLabel.TextColor3 = M3.OnSurface
-    settingsRowLabel.TextSize = 13
-    settingsRowLabel.Font = Enum.Font.GothamMedium
-    settingsRowLabel.TextXAlignment = Enum.TextXAlignment.Left
-    settingsRowLabel.TextYAlignment = Enum.TextYAlignment.Center
-    settingsRowLabel.ZIndex = 3
-    settingsRowLabel.Parent = settingsRow
-
-    local keepOnRespawnToggle = makeToggleSwitch(settingsRow, settings.keepOnRespawn, function(newValue)
-        settings.keepOnRespawn = newValue
-        saveSettings()
-    end)
-    keepOnRespawnToggle.Position = UDim2.new(1, -58, 0.5, -12)
-
     do
         local hitboxRow = Instance.new("Frame")
         hitboxRow.Name = "Row_ShowHitbox"
         hitboxRow.Size = UDim2.new(1, -8, 0, 48)
-        hitboxRow.Position = UDim2.new(0, 4, 0, 168)
+        hitboxRow.Position = UDim2.new(0, 4, 0, 114)
         hitboxRow.BackgroundColor3 = M3.Surface
         hitboxRow.BackgroundTransparency = 0.55
         hitboxRow.BorderSizePixel = 0
@@ -8773,7 +9495,7 @@ local function makeGui()
     local deviceRow = Instance.new("Frame")
     deviceRow.Name = "Row_Device"
     deviceRow.Size = UDim2.new(1, -8, 0, 48)
-    deviceRow.Position = UDim2.new(0, 4, 0, 222)
+    deviceRow.Position = UDim2.new(0, 4, 0, 168)
     deviceRow.BackgroundColor3 = M3.Surface
     deviceRow.BackgroundTransparency = 0.55
     deviceRow.BorderSizePixel = 0
@@ -8871,7 +9593,7 @@ local function makeGui()
     local keyRow = Instance.new("Frame")
     keyRow.Name = "Row_ToggleKey"
     keyRow.Size = UDim2.new(1, -8, 0, 48)
-    keyRow.Position = UDim2.new(0, 4, 0, 276)
+    keyRow.Position = UDim2.new(0, 4, 0, 222)
     keyRow.BackgroundColor3 = M3.Surface
     keyRow.BackgroundTransparency = 0.55
     keyRow.BorderSizePixel = 0
@@ -8944,7 +9666,7 @@ local function makeGui()
     local blurRow = Instance.new("Frame")
     blurRow.Name = "Row_Blur"
     blurRow.Size = UDim2.new(1, -8, 0, 48)
-    blurRow.Position = UDim2.new(0, 4, 0, 330)
+    blurRow.Position = UDim2.new(0, 4, 0, 276)
     blurRow.BackgroundColor3 = M3.Surface
     blurRow.BackgroundTransparency = 0.55
     blurRow.BorderSizePixel = 0
@@ -9008,7 +9730,7 @@ local function makeGui()
         return row, toggle
     end
 
-    makeSettingToggleRow("Row_Tint", "Tint", 384, settings.tint, function(newValue)
+    makeSettingToggleRow("Row_Tint", "Tint", 330, settings.tint, function(newValue)
         settings.tint = newValue
         saveSettings()
         local bd = currentGui and currentGui:FindFirstChild("Backdrop")
@@ -9017,7 +9739,7 @@ local function makeGui()
         end
     end)
 
-    makeSettingToggleRow("Row_FovChange", "FOV change", 438, settings.fovChange, function(newValue)
+    makeSettingToggleRow("Row_FovChange", "FOV change", 384, settings.fovChange, function(newValue)
         settings.fovChange = newValue
         saveSettings()
         if isGuiOpen then
@@ -9029,7 +9751,7 @@ local function makeGui()
         end
     end)
 
-    makeSettingToggleRow("Row_HideUis", "Hide other UIs", 492, settings.hideUis, function(newValue)
+    makeSettingToggleRow("Row_HideUis", "Hide other UIs", 438, settings.hideUis, function(newValue)
         settings.hideUis = newValue
         saveSettings()
         if isGuiOpen then
@@ -9041,7 +9763,7 @@ local function makeGui()
         end
     end)
 
-    makeSettingToggleRow("Row_ServerSync", "Server sync", 546, settings.serverSync, function(newValue)
+    makeSettingToggleRow("Row_ServerSync", "Server sync", 492, settings.serverSync, function(newValue)
         settings.serverSync = newValue
         saveSettings()
         if newValue then
@@ -9055,7 +9777,7 @@ local function makeGui()
     local scaleRow = Instance.new("Frame")
     scaleRow.Name = "Row_MenuSize"
     scaleRow.Size = UDim2.new(1, -8, 0, 48)
-    scaleRow.Position = UDim2.new(0, 4, 0, 600)
+    scaleRow.Position = UDim2.new(0, 4, 0, 546)
     scaleRow.BackgroundColor3 = M3.Surface
     scaleRow.BackgroundTransparency = 0.55
     scaleRow.BorderSizePixel = 0
@@ -9159,24 +9881,24 @@ local function makeGui()
             applyScaleAt(input.Position.X, scaleDragTrackX, scaleDragTrackW)
         end
     end)
-    UserInputService.InputChanged:Connect(function(input)
+    CupStore.trackGuiConn(UserInputService.InputChanged:Connect(function(input)
         if scriptUnloaded then return end
         if scaleDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
             applyScaleAt(input.Position.X, scaleDragTrackX, scaleDragTrackW)
         end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
+    end))
+    CupStore.trackGuiConn(UserInputService.InputEnded:Connect(function(input)
         if scriptUnloaded then return end
         if scaleDragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
             scaleDragging = false
             saveSettings()
         end
-    end)
+    end))
 
     local snowRow = Instance.new("Frame")
     snowRow.Name = "Row_EnableSnow"
     snowRow.Size = UDim2.new(1, -8, 0, 48)
-    snowRow.Position = UDim2.new(0, 4, 0, 654)
+    snowRow.Position = UDim2.new(0, 4, 0, 600)
     snowRow.BackgroundColor3 = M3.Surface
     snowRow.BackgroundTransparency = 0.55
     snowRow.BorderSizePixel = 0
@@ -9216,7 +9938,7 @@ local function makeGui()
     local bgRow = Instance.new("Frame")
     bgRow.Name = "Row_BackgroundImage"
     bgRow.Size = UDim2.new(1, -8, 0, 78)
-    bgRow.Position = UDim2.new(0, 4, 0, 708)
+    bgRow.Position = UDim2.new(0, 4, 0, 654)
     bgRow.BackgroundColor3 = M3.Surface
     bgRow.BackgroundTransparency = 0.55
     bgRow.BorderSizePixel = 0
@@ -9330,6 +10052,18 @@ local function makeGui()
     bgSet.MouseButton1Click:Connect(applyBackgroundLink)
     bgSet.MouseEnter:Connect(function() tween(bgSet, {BackgroundColor3 = M3.PrimaryHover}, 0.1) end)
     bgSet.MouseLeave:Connect(function() tween(bgSet, {BackgroundColor3 = M3.Primary}, 0.15) end)
+
+    do
+        makeSettingToggleRow("Row_ReexecTeleport", "Re-execute on teleport", 738, settings.reexecuteOnTeleport ~= false, function(newValue)
+            settings.reexecuteOnTeleport = newValue
+            saveSettings()
+            if newValue and not CupStore.teleport.hasQueueFn() then
+                showToast("Your executor does not expose queue_on_teleport")
+            elseif newValue and not CupStore.teleport.hasSource() then
+                showToast("Couldn't find Cupcake's source to re-run after teleport")
+            end
+        end)
+    end
 
     local deleteAllRow = Instance.new("Frame")
     deleteAllRow.Name = "Row_DeleteAll"
@@ -9832,6 +10566,7 @@ local function makeGui()
             createAvatarGridCard(name, savedAvatars[name], i)
         end
         createAddCard(#names + 1)
+        if CupStore._filterGrid then CupStore._filterGrid() end
     end
 
     guiCharacterConn = player.CharacterAdded:Connect(function()
@@ -9852,7 +10587,7 @@ local function makeGui()
             beginDrag(input)
         end
     end)
-    UserInputService.InputChanged:Connect(function(input)
+    CupStore.trackGuiConn(UserInputService.InputChanged:Connect(function(input)
         if scriptUnloaded then return end
         if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
             local delta = input.Position - dragStart
@@ -9863,13 +10598,13 @@ local function makeGui()
             local y = math.clamp(winStart.Y + delta.Y, 0, math.max(vp.Y - size.Y, 0))
             mf.Position = UDim2.fromOffset(x + size.X * 0.5, y + size.Y * 0.5)
         end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
+    end))
+    CupStore.trackGuiConn(UserInputService.InputEnded:Connect(function(input)
         if scriptUnloaded then return end
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = false
         end
-    end)
+    end))
 
     local function animateSheetOpen(overlay, box, extras)
         local finalTransparency = box.BackgroundTransparency
@@ -11184,15 +11919,27 @@ toggleConn = UserInputService.InputBegan:Connect(function(input, gp)
 end)
 
 loadSettings()
+pcall(CupStore.teleport.start)
+local initialTeleportState = CupStore.teleport.consumeState()
+local resumedAfterTeleport = initialTeleportState ~= nil
+if initialTeleportState and type(initialTeleportState.guiOpen) == "boolean" then
+    isGuiOpen = initialTeleportState.guiOpen
+end
 
 if hasFS() then
     savedAvatars = loadFile(PATHS.saves) or {}
 end
-CupStore.sync()
+CupStore.syncSaves()
 
 recoverHiddenUis()
 pcall(cupApplyTheme)
 makeGui()
+
+if resumedAfterTeleport and showToastRef then
+    task.delay(0.8, function()
+        if showToastRef then showToastRef("Cupcake re-ran after teleport") end
+    end)
+end
 
 do
     local deadline = os.clock() + 8
@@ -11220,18 +11967,24 @@ do
 end
 
 do
-    local rig = Enum.HumanoidRigType.R15
-    local char = player.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if hum then rig = hum.RigType end
-    local primary = rig == Enum.HumanoidRigType.R6 and settings.autoloadR6 or settings.autoloadR15
-    local fallback = rig == Enum.HumanoidRigType.R6 and settings.autoloadR15 or settings.autoloadR6
-    local autoloadData = primary ~= "" and savedAvatars[primary] or nil
-    if not autoloadData and fallback ~= "" then autoloadData = savedAvatars[fallback] end
-    if autoloadData then
-        lastAppliedAvatarData = autoloadData
-        pcall(LoadAvatarFromData, autoloadData)
+    if initialTeleportState and type(initialTeleportState.avatar) == "table" then
+        lastAppliedAvatarData = initialTeleportState.avatar
+        pcall(LoadAvatarFromData, initialTeleportState.avatar)
+    else
+        local rig = Enum.HumanoidRigType.R15
+        local char = player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then rig = hum.RigType end
+        local primary = rig == Enum.HumanoidRigType.R6 and settings.autoloadR6 or settings.autoloadR15
+        local fallback = rig == Enum.HumanoidRigType.R6 and settings.autoloadR15 or settings.autoloadR6
+        local autoloadData = primary ~= "" and savedAvatars[primary] or nil
+        if not autoloadData and fallback ~= "" then autoloadData = savedAvatars[fallback] end
+        if autoloadData then
+            lastAppliedAvatarData = autoloadData
+            pcall(LoadAvatarFromData, autoloadData)
+        end
     end
+    initialTeleportState = nil
 end
 
 if settings.serverSync then
@@ -11250,27 +12003,9 @@ if isGuiOpen and currentGui then
     setFov(FOV.menu)
     if startSnow and settings.snow then pcall(startSnow) end
     updateCircle()
+elseif currentGui then
+    updateCircle()
 end
-
-local function reapplyOnRespawn(char)
-    if myRunId ~= _G.CupcakeRunId then return end
-    if not settings.keepOnRespawn or not lastAppliedAvatarData then return end
-
-    local humanoid = char:WaitForChild("Humanoid", 10)
-    local root = char:WaitForChild("HumanoidRootPart", 10)
-    if not humanoid or not root then
-        return
-    end
-
-    task.wait(1)
-
-    local dataToApply = lastAppliedAvatarData
-    pcall(function()
-        LoadAvatarFromData(dataToApply)
-    end)
-end
-
-respawnConn = player.CharacterAdded:Connect(reapplyOnRespawn)
 
 do
     local tabCupcakeAsset = "rbxassetid://11424083474"
@@ -11367,7 +12102,29 @@ do
         end
     end
 
+    local function findPlayerListContainer(list)
+        local master = list:FindFirstChild("PlayerListMaster")
+        local offset = master and master:FindFirstChild("OffsetFrame")
+        local scrollList = offset and offset:FindFirstChild("PlayerScrollList")
+        local sizeOffset = scrollList and scrollList:FindFirstChild("SizeOffsetFrame")
+        local container = sizeOffset and sizeOffset:FindFirstChild("ScrollingFrameContainer")
+        local scrolling = container and container:FindFirstChildWhichIsA("ScrollingFrame")
+        return scrolling
+    end
+
+    local function cleanupTabIcons(list)
+        if not list then return end
+        for _, obj in ipairs(list:GetDescendants()) do
+            if obj.Name == "CupcakeTabIcon" or obj.Name == "CupcakeTabSpacer" then
+                obj:Destroy()
+            elseif obj.Name == "PlayerIcon" and obj:IsA("GuiObject") then
+                restoreTabBuiltIn(obj)
+            end
+        end
+    end
+
     task.spawn(function()
+        local cleanedForDisabled = false
         while myRunId == _G.CupcakeRunId and not _G.CupcakeUnloaded do
             local ok, coreGui = pcall(function()
                 return game:GetService("CoreGui")
@@ -11375,31 +12132,30 @@ do
             if ok and coreGui then
                 local list = coreGui:FindFirstChild("PlayerList")
                 if list then
-                    for _, obj in ipairs(list:GetDescendants()) do
-                        if obj:IsA("Frame") then
-                            local uid = tonumber(obj.Name:match("^PlayerEntry_(%d+)$"))
-                            if uid then
-                                pcall(updateTabCupcake, obj, cupSync.isPresent(uid))
+                    if settings.serverSync then
+                        cleanedForDisabled = false
+                        local container = findPlayerListContainer(list)
+                        local nodes = container and container:GetChildren() or list:GetDescendants()
+                        for _, obj in ipairs(nodes) do
+                            if obj:IsA("Frame") then
+                                local uid = tonumber(obj.Name:match("^PlayerEntry_(%d+)$"))
+                                if uid then
+                                    pcall(updateTabCupcake, obj, cupSync.isPresent(uid))
+                                end
                             end
                         end
+                    elseif not cleanedForDisabled then
+                        cleanedForDisabled = true
+                        pcall(cleanupTabIcons, list)
                     end
                 end
             end
-            task.wait(0.5)
+            task.wait(0.75)
         end
-        if _G.CupcakeUnloaded or scriptUnloaded then
+        if _G.CupcakeUnloaded or myRunId ~= _G.CupcakeRunId then
             pcall(function()
                 local coreGui = game:GetService("CoreGui")
-                local list = coreGui and coreGui:FindFirstChild("PlayerList")
-                if list then
-                    for _, obj in ipairs(list:GetDescendants()) do
-                        if obj.Name == "CupcakeTabIcon" or obj.Name == "CupcakeTabSpacer" then
-                            obj:Destroy()
-                        elseif obj.Name == "PlayerIcon" and obj:IsA("GuiObject") then
-                            restoreTabBuiltIn(obj)
-                        end
-                    end
-                end
+                cleanupTabIcons(coreGui and coreGui:FindFirstChild("PlayerList"))
             end)
             _G.CupcakeTabOriginals = nil
         end
@@ -11407,5 +12163,72 @@ do
 end
 end
 
-CupcakePart2()
-print("fixed for delta executor ngl it is the worst experience i even had so far")
+-- Run the whole startup under xpcall. If anything throws on an executor we
+-- can't see a console for (Delta on Android), draw the message on screen
+-- instead of failing silently with no UI.
+local ok, runErr = xpcall(CupcakePart2, function(e)
+    local tb = ""
+    pcall(function() tb = debug.traceback("", 2) end)
+    return tostring(e) .. "\n" .. tb
+end)
+
+if not ok then
+    pcall(function()
+        local pg = player:FindFirstChild("PlayerGui") or player:WaitForChild("PlayerGui", 5)
+        if not pg then return end
+        local old = pg:FindFirstChild("CupcakeError")
+        if old then old:Destroy() end
+
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "CupcakeError"
+        gui.ResetOnSpawn = false
+        gui.DisplayOrder = 2147483647
+
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(0.94, 0, 0.52, 0)
+        frame.Position = UDim2.new(0.03, 0, 0.24, 0)
+        frame.BackgroundColor3 = Color3.fromRGB(32, 22, 20)
+        frame.BorderSizePixel = 0
+        frame.Parent = gui
+
+        local title = Instance.new("TextLabel")
+        title.Size = UDim2.new(1, -88, 0, 24)
+        title.Position = UDim2.new(0, 10, 0, 8)
+        title.BackgroundTransparency = 1
+        title.Text = "Cupcake failed to load"
+        title.TextColor3 = Color3.fromRGB(255, 205, 200)
+        title.TextSize = 15
+        title.Font = Enum.Font.GothamBold
+        title.TextXAlignment = Enum.TextXAlignment.Left
+        title.Parent = frame
+
+        local close = Instance.new("TextButton")
+        close.Size = UDim2.new(0, 70, 0, 26)
+        close.Position = UDim2.new(1, -78, 0, 8)
+        close.BackgroundColor3 = Color3.fromRGB(96, 34, 34)
+        close.BorderSizePixel = 0
+        close.Text = "Close"
+        close.TextColor3 = Color3.fromRGB(255, 236, 236)
+        close.TextSize = 12
+        close.Font = Enum.Font.GothamBold
+        close.Parent = frame
+        close.MouseButton1Click:Connect(function() gui:Destroy() end)
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -20, 1, -48)
+        label.Position = UDim2.new(0, 10, 0, 38)
+        label.BackgroundTransparency = 1
+        label.TextColor3 = Color3.fromRGB(255, 225, 220)
+        label.TextSize = 11
+        label.Font = Enum.Font.Code
+        label.TextWrapped = true
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextYAlignment = Enum.TextYAlignment.Top
+        local text = tostring(runErr)
+        if #text > 1400 then text = text:sub(1, 1400) .. "\n... (truncated)" end
+        label.Text = "build " .. CUPCAKE_BUILD .. "\n\n" .. text
+        label.Parent = frame
+
+        gui.Parent = pg
+    end)
+end
