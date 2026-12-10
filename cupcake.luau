@@ -186,22 +186,16 @@ local PATHS = {
 local RELOAD_URL = "https://raw.githubusercontent.com/soynd/cupcake/main/cupcake.luau"
 -- Bump this whenever the re-execution logic changes. It lets the queued
 -- loader recognise the fixed cached copy and refuse half-written/stale files.
-local CUPCAKE_BUILD = "cupcake-2026-12-07-delta"
+local CUPCAKE_BUILD = "cupcake-2026-12-10-mike"
 local CATALOG_PLACE_ID = 7041939546
 
 local settings = {
     reexecuteOnTeleport = true,
     toggleKey = "Zero",
-    blur = true,
-    tint = true,
-    fovChange = true,
-    hideUis = true,
     serverSync = true,
     autoloadR15 = "",
     autoloadR6 = "",
     uiScale = 1,
-    snow = true,
-    showHitbox = false,
     bgUrl = "",
     circleBtnPos = {X = 1, Y = 1, OffsetX = -54, OffsetY = -54},
     device = UserInputService.TouchEnabled and "Mobile" or "PC",
@@ -845,7 +839,6 @@ end
 
 local circleGuiRef = nil
 local isGuiOpen = true
-local startSnow, stopSnow = nil, nil
 local showToastRef = nil
 local lastAppliedAvatarData = nil
 local originalAvatarData = nil
@@ -1042,27 +1035,6 @@ local function loadSettings()
         if type(data.reexecuteOnTeleport) == "boolean" then
             settings.reexecuteOnTeleport = data.reexecuteOnTeleport
         end
-        if type(data.blur) == "boolean" then
-            settings.blur = data.blur
-        end
-        if type(data.noTint) == "boolean" then
-            settings.tint = not data.noTint
-        end
-        if type(data.tint) == "boolean" then
-            settings.tint = data.tint
-        end
-        if type(data.noFov) == "boolean" then
-            settings.fovChange = not data.noFov
-        end
-        if type(data.fovChange) == "boolean" then
-            settings.fovChange = data.fovChange
-        end
-        if type(data.noHideUis) == "boolean" then
-            settings.hideUis = not data.noHideUis
-        end
-        if type(data.hideUis) == "boolean" then
-            settings.hideUis = data.hideUis
-        end
         if type(data.serverSync) == "boolean" then
             settings.serverSync = data.serverSync
         end
@@ -1085,12 +1057,6 @@ local function loadSettings()
         end
         if type(data.uiScale) == "number" then
             settings.uiScale = math.clamp(data.uiScale, 0.75, 1.25)
-        end
-        if type(data.snow) == "boolean" then
-            settings.snow = data.snow
-        end
-        if type(data.showHitbox) == "boolean" then
-            settings.showHitbox = data.showHitbox
         end
         if type(data.bgUrl) == "string" then
             settings.bgUrl = data.bgUrl
@@ -2271,26 +2237,43 @@ local function teleportToCatalog()
     local teleportService = game:GetService("TeleportService")
     CupStore.teleport.saveState()
 
-    -- Match Infinite Yield: let player.OnTeleport queue the script at the
-    -- moment the teleport actually starts. Queueing before Teleport() looks
-    -- safer but some executors (Delta included) only keep a payload queued
-    -- from inside the event.
-    local note = ""
-    if settings.reexecuteOnTeleport then
-        if not CupStore.teleport.hasQueueFn() then
-            note = " (executor can't auto re-run)"
-        elseif not CupStore.teleport.hasSource() then
-            note = " (source not found)"
-        end
-    end
-
+    -- Roblox decides whether a cross-game teleport is allowed from THIS
+    -- game's "Allow Third Party Teleports" setting, server side. That check
+    -- runs before the player moves, so no client trick (kick-first included)
+    -- changes the answer. Make the normal Infinite Yield call and report the
+    -- result instead of pretending it worked.
     if showToastRef then
-        showToastRef("Teleporting to Catalog Avatar..." .. note)
+        showToastRef("Teleporting to Catalog Avatar...")
     end
     task.wait(0.2)
-    pcall(function()
-        teleportService:Teleport(CATALOG_PLACE_ID, player)
+
+    local failConn
+    failConn = teleportService.TeleportInitFailed:Connect(function(plr, result, message, placeId)
+        if plr ~= player then return end
+        if placeId and placeId ~= CATALOG_PLACE_ID then return end
+        if failConn then
+            pcall(function() failConn:Disconnect() end)
+            failConn = nil
+        end
+        if showToastRef then
+            local detail = tostring(result)
+            if message and tostring(message) ~= "" then detail = detail .. ": " .. tostring(message) end
+            showToastRef("Couldn't teleport to Catalog Avatar (" .. detail .. ")")
+        end
     end)
+    task.delay(30, function()
+        if failConn then
+            pcall(function() failConn:Disconnect() end)
+            failConn = nil
+        end
+    end)
+
+    local ok, err = pcall(function()
+        teleportService:Teleport(CATALOG_PLACE_ID)
+    end)
+    if not ok and showToastRef then
+        showToastRef("Teleport failed: " .. tostring(err))
+    end
 end
 
 local function isLayeredClothing(accessory)
@@ -4426,7 +4409,7 @@ local r15UsingFollower = false
 
 function CupStore.applyHitboxGhost()
     local f = follower
-    local ghost = f ~= nil and settings.showHitbox
+    local ghost = false
     local shown = ghost and not f.firstPersonHidden
     if not ghost and f and f.highlight then
         pcall(function() f.highlight:Destroy() end)
@@ -4511,7 +4494,7 @@ local function hideInstance(d)
     if d:FindFirstAncestorOfClass("Tool") then return end
     if d:IsA("BasePart") then
         stashTransparency(d, hiddenPartOriginals, ORIG_PART_ATTR)
-        local ghost = settings.showHitbox and follower ~= nil and not follower.firstPersonHidden
+        local ghost = false
         pcall(function()
             d.Transparency = ghost and math.max(originalPartTransparency(d), 0.82) or 1
             d.LocalTransparencyModifier = ghost and 0 or 1
@@ -7642,55 +7625,6 @@ local function gradientLine(parent, size, position, zIndex, speed, phase)
     return line
 end
 
-local function setWorldBlur(enabled)
-    if settings.blur == false then enabled = false end
-    _G.CupcakeBlurToken = (_G.CupcakeBlurToken or 0) + 1
-    local token = _G.CupcakeBlurToken
-    local blur = Lighting:FindFirstChild("CupcakeBlur")
-    if enabled then
-        if not blur then
-            blur = Instance.new("BlurEffect")
-            blur.Name = "CupcakeBlur"
-            blur.Size = 0
-            blur.Parent = Lighting
-        end
-        tween(blur, {Size = 24}, 0.35)
-    else
-        if blur then
-            tween(blur, {Size = 0}, 0.25)
-            task.delay(0.3, function()
-                if token == _G.CupcakeBlurToken then
-                    pcall(function() blur:Destroy() end)
-                end
-            end)
-        end
-    end
-end
-
-local FOV = {
-    default = 70,
-    menu = 55,
-    original = 70,
-}
-
-local function setFov(target)
-    if not settings.fovChange then return end
-    local cam = workspace.CurrentCamera
-    if not cam then return end
-    FOV.original = cam.FieldOfView
-    tween(cam, {FieldOfView = target}, 0.35, Enum.EasingStyle.Quart)
-end
-
-local function restoreFov()
-    local cam = workspace.CurrentCamera
-    if not cam then return end
-    tween(cam, {FieldOfView = FOV.original}, 0.35, Enum.EasingStyle.Quart)
-end
-
-local function menuTintTransparency()
-    return settings.tint and 0.45 or 1
-end
-
 local function makeToggleSwitch(parent, initialValue, onChanged)
     local track = Instance.new("Frame")
     track.Name = "ToggleTrack"
@@ -7947,41 +7881,6 @@ local function restoreCoreGuis(immediate)
     hideCoreGuis(false, immediate)
 end
 
-local function hideOtherUis()
-    if not settings.hideUis then return end
-    local pg = player:FindFirstChild("PlayerGui")
-    if pg then
-        for _, gui in pairs(pg:GetChildren()) do
-            if gui:IsA("ScreenGui") and gui.Enabled and not gui:GetAttribute("CupcakeOwned") then
-                hiddenUis[gui] = true
-            end
-        end
-    end
-    _G.CupcakeUiToken = (_G.CupcakeUiToken or 0) + 1
-    local token = _G.CupcakeUiToken
-    task.spawn(function()
-        RunService.Heartbeat:Wait()
-        local batch = 0
-        for gui in pairs(hiddenUis) do
-            if token ~= _G.CupcakeUiToken then return end
-            if not gui.Parent then
-                hiddenUis[gui] = nil
-            elseif gui.Enabled then
-                pcall(function() gui:SetAttribute(HIDDEN_UI_ATTR, true) end)
-                pcall(function() gui.Enabled = false end)
-                batch = batch + 1
-                if batch >= 4 then
-                    batch = 0
-                    RunService.Heartbeat:Wait()
-                end
-            elseif not gui:GetAttribute(HIDDEN_UI_ATTR) then
-                hiddenUis[gui] = nil
-            end
-        end
-    end)
-    hideCoreGuis(true)
-end
-
 local function restoreHiddenUis(immediate)
     if immediate == nil then immediate = true end
     _G.CupcakeUiToken = (_G.CupcakeUiToken or 0) + 1
@@ -8056,13 +7955,10 @@ supersededConn = RunService.Heartbeat:Connect(function()
 
     pcall(restoreHiddenUis)
     pcall(releaseMouseUnlock)
-    if stopSnow then pcall(stopSnow) end
     if _G.CupcakeUiAnimConnection then
         pcall(function() _G.CupcakeUiAnimConnection:Disconnect() end)
         _G.CupcakeUiAnimConnection = nil
     end
-    pcall(function() setWorldBlur(false) end)
-    pcall(function() setFov(FOV.default) end)
     if currentGui then
         pcall(function() currentGui:Destroy() end)
         currentGui = nil
@@ -8078,7 +7974,6 @@ local function toggleGui()
     if isGuiOpen then
         isGuiOpen = false
         lockMouseBack()
-        if stopSnow then stopSnow() end
         restoreHiddenUis(false)
         local apClose = mf:FindFirstChild("AutoloadPopup")
         if apClose then apClose.Visible = false end
@@ -8091,8 +7986,6 @@ local function toggleGui()
                 if not isGuiOpen then bdClose.Visible = false end
             end)
         end
-        setWorldBlur(false)
-        setFov(FOV.default)
         if fade then
             local tw = tween(fade, {GroupTransparency = 1}, 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
             if tw then
@@ -8116,15 +8009,11 @@ local function toggleGui()
             tween(fade, {GroupTransparency = 0}, 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
         end
         unlockMouse()
-        if startSnow and settings.snow then startSnow() end
-        hideOtherUis()
         local bdOpen = currentGui:FindFirstChild("Backdrop")
         if bdOpen then
             bdOpen.Visible = true
-            tween(bdOpen, {BackgroundTransparency = menuTintTransparency()}, 0.2)
+            tween(bdOpen, {BackgroundTransparency = 1}, 0.2)
         end
-        setWorldBlur(true)
-        setFov(FOV.menu)
         updateCircle()
     end
 end
@@ -8244,12 +8133,6 @@ local function unloadScript()
         pcall(function() _G.CupcakeCircleViewportConn:Disconnect() end)
         _G.CupcakeCircleViewportConn = nil
     end
-    if stopSnow then pcall(stopSnow) end
-    if _G.CupcakeSnowConnection then
-        pcall(function() _G.CupcakeSnowConnection:Disconnect() end)
-        _G.CupcakeSnowConnection = nil
-    end
-
     local char = player.Character
     if char then
         local humanoid = char:FindFirstChildOfClass("Humanoid")
@@ -8264,8 +8147,6 @@ local function unloadScript()
     pcall(releaseMouseUnlock)
     pcall(function() UserInputService.MouseBehavior = Enum.MouseBehavior.Default end)
     pcall(restoreHiddenUis)
-    pcall(function() setWorldBlur(false) end)
-    pcall(function() setFov(FOV.default) end)
 
     if currentGui then
         pcall(function() currentGui:Destroy() end)
@@ -8308,11 +8189,6 @@ local function makeGui()
         _G.CupcakeUiAnimConnection = nil
     end
     table.clear(animatedGradients)
-
-    if _G.CupcakeSnowConnection then
-        pcall(function() _G.CupcakeSnowConnection:Disconnect() end)
-        _G.CupcakeSnowConnection = nil
-    end
 
     CupStore.clearGuiConns()
     if cameraViewportConn then
@@ -8598,120 +8474,6 @@ local function makeGui()
         tween(circleBtn, {Size = UDim2.new(0, 42, 0, 42)}, 0.12)
         tween(circleStroke, {Transparency = 0.85}, 0.12)
     end)
-    end
-
-    do
-    local oldSnow = pg:FindFirstChild("CupcakeSnowGui")
-    if oldSnow then oldSnow:Destroy() end
-
-    local snowLayer = Instance.new("Frame")
-    snowLayer.Name = "SnowLayer"
-    snowLayer.Size = UDim2.new(1, 0, 1, 0)
-    snowLayer.BackgroundTransparency = 1
-    snowLayer.BorderSizePixel = 0
-    snowLayer.ZIndex = 1
-    snowLayer.Visible = false
-    snowLayer.Parent = sg
-
-    local flakes = {}
-    local snowConn = nil
-    local snowAccum = 0
-
-    for i = 1, 64 do
-        local f = Instance.new("Frame")
-        f.Name = "Snowflake"
-        f.AnchorPoint = Vector2.new(0.5, 0.5)
-        f.Size = UDim2.new(0, 3, 0, 3)
-        f.BackgroundColor3 = M3.Petal
-        f.BackgroundTransparency = 0.2
-        f.BorderSizePixel = 0
-        f.Active = false
-        f.ZIndex = 1
-        f.Parent = snowLayer
-        local c = Instance.new("UICorner")
-        c.CornerRadius = UDim.new(1, 0)
-        c.Parent = f
-        flakes[i] = {
-            frame = f,
-            x = 0, y = 0,
-            vx = 0, vy = 0,
-            size = 3,
-            drift = 0,
-            driftSpeed = 1,
-        }
-    end
-
-    local function resetFlake(fl, vp, spread)
-        fl.size = math.random(2, 5)
-        fl.frame.Size = UDim2.new(0, fl.size, 0, fl.size)
-        fl.frame.BackgroundTransparency = 0.15 + math.random() * 0.35
-        fl.x = math.random() * vp.X
-        if spread then
-            fl.y = math.random() * vp.Y - vp.Y * 0.15
-        else
-            fl.y = -math.random() * vp.Y * 0.35
-        end
-        fl.vx = (math.random() - 0.5) * 18
-        fl.vy = math.random(35, 85)
-        fl.drift = math.random() * math.pi * 2
-        fl.driftSpeed = math.random(50, 120) / 100
-        fl.frame.Position = UDim2.new(0, fl.x, 0, fl.y)
-    end
-
-    local function resetSnow()
-        local cam = workspace.CurrentCamera
-        if not cam then return end
-        local vp = cam.ViewportSize
-        for _, fl in ipairs(flakes) do
-            resetFlake(fl, vp, true)
-        end
-    end
-
-    startSnow = function()
-        if not settings.snow then return end
-        snowLayer.Visible = true
-        resetSnow()
-        snowAccum = 0
-        if snowConn then return end
-        snowConn = RunService.RenderStepped:Connect(function(dt)
-            if not isGuiOpen or not settings.snow then
-                snowAccum = 0
-                return
-            end
-            snowAccum = snowAccum + math.min(dt or 0, 0.1)
-            if snowAccum < 0.033 then return end
-            local step = snowAccum
-            snowAccum = 0
-            local cam = workspace.CurrentCamera
-            if not cam then return end
-            local vp = cam.ViewportSize
-            for _, fl in ipairs(flakes) do
-                fl.drift = fl.drift + fl.driftSpeed * step
-                fl.x = fl.x + (fl.vx + math.sin(fl.drift) * 14) * step
-                fl.y = fl.y + fl.vy * step
-                if fl.x < -10 then
-                    fl.x = vp.X + 10
-                elseif fl.x > vp.X + 10 then
-                    fl.x = -10
-                end
-                if fl.y > vp.Y + 20 then
-                    resetFlake(fl, vp, false)
-                end
-                fl.frame.Position = UDim2.new(0, fl.x, 0, fl.y)
-            end
-        end)
-        _G.CupcakeSnowConnection = snowConn
-    end
-
-    stopSnow = function()
-        snowLayer.Visible = false
-        snowAccum = 0
-        if snowConn then
-            snowConn:Disconnect()
-            snowConn = nil
-        end
-        _G.CupcakeSnowConnection = nil
-    end
     end
 
     local titleBar, segButtons, segIndicator
@@ -9087,7 +8849,7 @@ local function makeGui()
     settingsPage.ScrollBarThickness = 3
     settingsPage.ScrollBarImageColor3 = M3.Accent
     settingsPage.ScrollBarImageTransparency = 0.3
-    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 1032)
+    settingsPage.CanvasSize = UDim2.new(0, 0, 0, 652)
     settingsPage.ScrollingDirection = Enum.ScrollingDirection.Y
     settingsPage.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
     settingsPage.Visible = false
@@ -9456,46 +9218,10 @@ local function makeGui()
     autoloadBg.MouseButton1Click:Connect(closeAutoloadPopup)
 
     do
-    do
-        local hitboxRow = Instance.new("Frame")
-        hitboxRow.Name = "Row_ShowHitbox"
-        hitboxRow.Size = UDim2.new(1, -8, 0, 48)
-        hitboxRow.Position = UDim2.new(0, 4, 0, 114)
-        hitboxRow.BackgroundColor3 = M3.Surface
-        hitboxRow.BackgroundTransparency = 0.55
-        hitboxRow.BorderSizePixel = 0
-        hitboxRow.ZIndex = 2
-        hitboxRow.Parent = settingsPage
-        corner(12, hitboxRow)
-        stroke(M3.GlassLine, 1, hitboxRow, 0.9)
-        frost(hitboxRow, 12)
-
-        local hitboxRowLabel = Instance.new("TextLabel")
-        hitboxRowLabel.Name = "Label"
-        hitboxRowLabel.Size = UDim2.new(1, -80, 1, 0)
-        hitboxRowLabel.Position = UDim2.new(0, 14, 0, 0)
-        hitboxRowLabel.BackgroundTransparency = 1
-        hitboxRowLabel.Text = "Show hitbox"
-        hitboxRowLabel.TextColor3 = M3.OnSurface
-        hitboxRowLabel.TextSize = 13
-        hitboxRowLabel.Font = Enum.Font.GothamMedium
-        hitboxRowLabel.TextXAlignment = Enum.TextXAlignment.Left
-        hitboxRowLabel.TextYAlignment = Enum.TextYAlignment.Center
-        hitboxRowLabel.ZIndex = 3
-        hitboxRowLabel.Parent = hitboxRow
-
-        local hitboxToggle = makeToggleSwitch(hitboxRow, settings.showHitbox, function(newValue)
-            settings.showHitbox = newValue
-            saveSettings()
-            CupStore.applyHitboxGhost()
-        end)
-        hitboxToggle.Position = UDim2.new(1, -58, 0.5, -12)
-    end
-
     local deviceRow = Instance.new("Frame")
     deviceRow.Name = "Row_Device"
     deviceRow.Size = UDim2.new(1, -8, 0, 48)
-    deviceRow.Position = UDim2.new(0, 4, 0, 168)
+    deviceRow.Position = UDim2.new(0, 4, 0, 114)
     deviceRow.BackgroundColor3 = M3.Surface
     deviceRow.BackgroundTransparency = 0.55
     deviceRow.BorderSizePixel = 0
@@ -9593,7 +9319,7 @@ local function makeGui()
     local keyRow = Instance.new("Frame")
     keyRow.Name = "Row_ToggleKey"
     keyRow.Size = UDim2.new(1, -8, 0, 48)
-    keyRow.Position = UDim2.new(0, 4, 0, 222)
+    keyRow.Position = UDim2.new(0, 4, 0, 162)
     keyRow.BackgroundColor3 = M3.Surface
     keyRow.BackgroundTransparency = 0.55
     keyRow.BorderSizePixel = 0
@@ -9663,40 +9389,6 @@ local function makeGui()
         end
     end)
 
-    local blurRow = Instance.new("Frame")
-    blurRow.Name = "Row_Blur"
-    blurRow.Size = UDim2.new(1, -8, 0, 48)
-    blurRow.Position = UDim2.new(0, 4, 0, 276)
-    blurRow.BackgroundColor3 = M3.Surface
-    blurRow.BackgroundTransparency = 0.55
-    blurRow.BorderSizePixel = 0
-    blurRow.ZIndex = 2
-    blurRow.Parent = settingsPage
-    corner(12, blurRow)
-    stroke(M3.GlassLine, 1, blurRow, 0.9)
-    frost(blurRow, 12)
-
-    local blurRowLabel = Instance.new("TextLabel")
-    blurRowLabel.Name = "Label"
-    blurRowLabel.Size = UDim2.new(1, -80, 1, 0)
-    blurRowLabel.Position = UDim2.new(0, 14, 0, 0)
-    blurRowLabel.BackgroundTransparency = 1
-    blurRowLabel.Text = "Background blur"
-    blurRowLabel.TextColor3 = M3.OnSurface
-    blurRowLabel.TextSize = 13
-    blurRowLabel.Font = Enum.Font.GothamMedium
-    blurRowLabel.TextXAlignment = Enum.TextXAlignment.Left
-    blurRowLabel.TextYAlignment = Enum.TextYAlignment.Center
-    blurRowLabel.ZIndex = 3
-    blurRowLabel.Parent = blurRow
-
-    local blurToggle = makeToggleSwitch(blurRow, settings.blur ~= false, function(newValue)
-        settings.blur = newValue
-        saveSettings()
-        setWorldBlur(isGuiOpen)
-    end)
-    blurToggle.Position = UDim2.new(1, -58, 0.5, -12)
-
     local function makeSettingToggleRow(rowName, labelText, y, initialValue, onChanged)
         local row = Instance.new("Frame")
         row.Name = rowName
@@ -9730,40 +9422,7 @@ local function makeGui()
         return row, toggle
     end
 
-    makeSettingToggleRow("Row_Tint", "Tint", 330, settings.tint, function(newValue)
-        settings.tint = newValue
-        saveSettings()
-        local bd = currentGui and currentGui:FindFirstChild("Backdrop")
-        if bd and isGuiOpen then
-            tween(bd, {BackgroundTransparency = menuTintTransparency()}, 0.2)
-        end
-    end)
-
-    makeSettingToggleRow("Row_FovChange", "FOV change", 384, settings.fovChange, function(newValue)
-        settings.fovChange = newValue
-        saveSettings()
-        if isGuiOpen then
-            if newValue then
-                setFov(FOV.menu)
-            else
-                restoreFov()
-            end
-        end
-    end)
-
-    makeSettingToggleRow("Row_HideUis", "Hide other UIs", 438, settings.hideUis, function(newValue)
-        settings.hideUis = newValue
-        saveSettings()
-        if isGuiOpen then
-            if newValue then
-                hideOtherUis()
-            else
-                restoreHiddenUis(false)
-            end
-        end
-    end)
-
-    makeSettingToggleRow("Row_ServerSync", "Server sync", 492, settings.serverSync, function(newValue)
+    makeSettingToggleRow("Row_ServerSync", "Server sync", 210, settings.serverSync, function(newValue)
         settings.serverSync = newValue
         saveSettings()
         if newValue then
@@ -9777,7 +9436,7 @@ local function makeGui()
     local scaleRow = Instance.new("Frame")
     scaleRow.Name = "Row_MenuSize"
     scaleRow.Size = UDim2.new(1, -8, 0, 48)
-    scaleRow.Position = UDim2.new(0, 4, 0, 546)
+    scaleRow.Position = UDim2.new(0, 4, 0, 258)
     scaleRow.BackgroundColor3 = M3.Surface
     scaleRow.BackgroundTransparency = 0.55
     scaleRow.BorderSizePixel = 0
@@ -9895,50 +9554,10 @@ local function makeGui()
         end
     end))
 
-    local snowRow = Instance.new("Frame")
-    snowRow.Name = "Row_EnableSnow"
-    snowRow.Size = UDim2.new(1, -8, 0, 48)
-    snowRow.Position = UDim2.new(0, 4, 0, 600)
-    snowRow.BackgroundColor3 = M3.Surface
-    snowRow.BackgroundTransparency = 0.55
-    snowRow.BorderSizePixel = 0
-    snowRow.ZIndex = 2
-    snowRow.Parent = settingsPage
-    corner(12, snowRow)
-    stroke(M3.GlassLine, 1, snowRow, 0.9)
-    frost(snowRow, 12)
-
-    local snowRowLabel = Instance.new("TextLabel")
-    snowRowLabel.Name = "Label"
-    snowRowLabel.Size = UDim2.new(1, -80, 1, 0)
-    snowRowLabel.Position = UDim2.new(0, 14, 0, 0)
-    snowRowLabel.BackgroundTransparency = 1
-    snowRowLabel.Text = "Enable snow"
-    snowRowLabel.TextColor3 = M3.OnSurface
-    snowRowLabel.TextSize = 13
-    snowRowLabel.Font = Enum.Font.GothamMedium
-    snowRowLabel.TextXAlignment = Enum.TextXAlignment.Left
-    snowRowLabel.TextYAlignment = Enum.TextYAlignment.Center
-    snowRowLabel.ZIndex = 3
-    snowRowLabel.Parent = snowRow
-
-    local snowToggle = makeToggleSwitch(snowRow, settings.snow ~= false, function(newValue)
-        settings.snow = newValue
-        saveSettings()
-        if isGuiOpen then
-            if newValue then
-                if startSnow then startSnow() end
-            else
-                if stopSnow then stopSnow() end
-            end
-        end
-    end)
-    snowToggle.Position = UDim2.new(1, -58, 0.5, -12)
-
     local bgRow = Instance.new("Frame")
     bgRow.Name = "Row_BackgroundImage"
-    bgRow.Size = UDim2.new(1, -8, 0, 78)
-    bgRow.Position = UDim2.new(0, 4, 0, 654)
+    bgRow.Size = UDim2.new(1, -8, 0, 64)
+    bgRow.Position = UDim2.new(0, 4, 0, 312)
     bgRow.BackgroundColor3 = M3.Surface
     bgRow.BackgroundTransparency = 0.55
     bgRow.BorderSizePixel = 0
@@ -9961,23 +9580,10 @@ local function makeGui()
     bgLabel.ZIndex = 3
     bgLabel.Parent = bgRow
 
-    local bgHint = Instance.new("TextLabel")
-    bgHint.Name = "Hint"
-    bgHint.Size = UDim2.new(1, -28, 0, 14)
-    bgHint.Position = UDim2.new(0, 14, 0, 24)
-    bgHint.BackgroundTransparency = 1
-    bgHint.Text = "Paste a direct image link (GitHub, Imgur...). Empty = default. Colours and dark/light follow it."
-    bgHint.TextColor3 = M3.OnSurfaceFaint
-    bgHint.TextSize = 10
-    bgHint.Font = Enum.Font.Gotham
-    bgHint.TextXAlignment = Enum.TextXAlignment.Left
-    bgHint.ZIndex = 3
-    bgHint.Parent = bgRow
-
     local bgInput = Instance.new("TextBox")
     bgInput.Name = "Input"
     bgInput.Size = UDim2.new(1, -92, 0, 26)
-    bgInput.Position = UDim2.new(0, 14, 0, 44)
+    bgInput.Position = UDim2.new(0, 14, 0, 32)
     bgInput.BackgroundColor3 = M3.Background
     bgInput.BackgroundTransparency = 0.45
     bgInput.BorderSizePixel = 0
@@ -10001,7 +9607,7 @@ local function makeGui()
     local bgSet = Instance.new("TextButton")
     bgSet.Name = "Set"
     bgSet.Size = UDim2.new(0, 64, 0, 26)
-    bgSet.Position = UDim2.new(1, -78, 0, 44)
+    bgSet.Position = UDim2.new(1, -78, 0, 32)
     bgSet.BackgroundColor3 = M3.Primary
     bgSet.BorderSizePixel = 0
     bgSet.Text = "Apply"
@@ -10054,7 +9660,7 @@ local function makeGui()
     bgSet.MouseLeave:Connect(function() tween(bgSet, {BackgroundColor3 = M3.Primary}, 0.15) end)
 
     do
-        makeSettingToggleRow("Row_ReexecTeleport", "Re-execute on teleport", 738, settings.reexecuteOnTeleport ~= false, function(newValue)
+        makeSettingToggleRow("Row_ReexecTeleport", "Re-execute on teleport", 382, settings.reexecuteOnTeleport ~= false, function(newValue)
             settings.reexecuteOnTeleport = newValue
             saveSettings()
             if newValue and not CupStore.teleport.hasQueueFn() then
@@ -10068,7 +9674,7 @@ local function makeGui()
     local deleteAllRow = Instance.new("Frame")
     deleteAllRow.Name = "Row_DeleteAll"
     deleteAllRow.Size = UDim2.new(1, -8, 0, 48)
-    deleteAllRow.Position = UDim2.new(0, 4, 0, 900)
+    deleteAllRow.Position = UDim2.new(0, 4, 0, 544)
     deleteAllRow.BackgroundColor3 = M3.Surface
     deleteAllRow.BackgroundTransparency = 0.55
     deleteAllRow.BorderSizePixel = 0
@@ -10164,7 +9770,7 @@ local function makeGui()
     local unloadRow = Instance.new("Frame")
     unloadRow.Name = "Row_Unload"
     unloadRow.Size = UDim2.new(1, -8, 0, 48)
-    unloadRow.Position = UDim2.new(0, 4, 0, 954)
+    unloadRow.Position = UDim2.new(0, 4, 0, 598)
     unloadRow.BackgroundColor3 = M3.Surface
     unloadRow.BackgroundTransparency = 0.55
     unloadRow.BorderSizePixel = 0
@@ -10362,8 +9968,8 @@ local function makeGui()
         return row
     end
 
-    makeLinkRow("Row_GitHub", "GitHub", "https://github.com/soynd/cupcake", 792, "github", "Opening GitHub in your browser")
-    makeLinkRow("Row_Discord", "Discord", "https://discord.gg/PQtGHe9Gaw", 846, "discord", "Opening Discord in your browser")
+    makeLinkRow("Row_GitHub", "GitHub", "https://github.com/soynd/cupcake", 436, "github", "Opening GitHub in your browser")
+    makeLinkRow("Row_Discord", "Discord", "https://discord.gg/PQtGHe9Gaw", 490, "discord", "Opening Discord in your browser")
     end
 
     local function createAvatarGridCard(name, data, order)
@@ -11993,15 +11599,11 @@ end
 
 if isGuiOpen and currentGui then
     unlockMouse()
-    hideOtherUis()
     local bdInit = currentGui:FindFirstChild("Backdrop")
     if bdInit then
         bdInit.Visible = true
-        bdInit.BackgroundTransparency = menuTintTransparency()
+        bdInit.BackgroundTransparency = 1
     end
-    setWorldBlur(true)
-    setFov(FOV.menu)
-    if startSnow and settings.snow then pcall(startSnow) end
     updateCircle()
 elseif currentGui then
     updateCircle()
